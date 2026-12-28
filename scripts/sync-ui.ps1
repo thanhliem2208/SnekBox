@@ -1,21 +1,24 @@
 param(
-  [string]$SourceUi = (Resolve-Path (Join-Path $PSScriptRoot "..\..\ui")).Path,
+  [string]$SourceUi = "",
   [string]$TargetUi = (Join-Path $PSScriptRoot "..\apps\desktop\ui")
 )
 
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path $SourceUi)) {
-  throw "Source UI directory not found: $SourceUi"
-}
-
 New-Item -ItemType Directory -Path $TargetUi -Force | Out-Null
 
-Get-ChildItem -Path $TargetUi -Force | Where-Object { $_.Name -ne "bridge" } | Remove-Item -Recurse -Force
-
-Copy-Item -Path (Join-Path $SourceUi "*") -Destination $TargetUi -Recurse -Force
+if (-not [string]::IsNullOrWhiteSpace($SourceUi)) {
+  if (-not (Test-Path $SourceUi)) {
+    throw "Source UI directory not found: $SourceUi"
+  }
+  Get-ChildItem -Path $TargetUi -Force | Where-Object { $_.Name -ne "bridge" } | Remove-Item -Recurse -Force
+  Copy-Item -Path (Join-Path $SourceUi "*") -Destination $TargetUi -Recurse -Force
+}
 
 $indexPath = Join-Path $TargetUi "index.html"
+if (-not (Test-Path $indexPath)) {
+  throw "Target index.html not found: $indexPath"
+}
 $html = [System.IO.File]::ReadAllText($indexPath, [System.Text.Encoding]::UTF8)
 
 $html = $html.Replace(
