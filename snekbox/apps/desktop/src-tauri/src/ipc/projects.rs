@@ -59,7 +59,7 @@ pub fn scaffold_info(st: State<'_, AppState>) -> IpcResponse<Value> {
 
 #[tauri::command]
 pub fn scaffold_env_template(source_path: Option<String>) -> IpcResponse<String> {
-    IpcResponse::ok(read_env_template(&source_path.unwrap_or_default()))
+    IpcResponse::from_result(read_env_template(&source_path.unwrap_or_default()))
 }
 
 #[tauri::command]

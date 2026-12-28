@@ -1,6 +1,7 @@
 (() => {
   const snekbox = window.SnekBox;
   let lastReplacePreview = null;
+  let databaseLoad = 0;
 
   function switchSubTab(tab) {
     document.querySelectorAll('[data-db-tab]').forEach(btn => {
@@ -55,7 +56,7 @@
       event.preventDefault();
       const backupFirst = document.querySelector('#db-restore-backup-first').checked;
       dialog.close();
-      await snekbox.mutate(() => window.api.restoreDatabaseFile(dbName, filePath, backupFirst), `Đã phục hồi ${dbName}.`);
+      await snekbox.mutate(() => window.api.restoreDatabaseFile(dbName, filePath, backupFirst), `Đã import SQL vào ${dbName}.`);
       loadDatabases();
     };
     document.querySelector('#db-restore-cancel').onclick = () => dialog.close();
@@ -138,6 +139,12 @@
       const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
       const pma = snekbox.button('phpMyAdmin', () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db.name)}`)), false, 'quiet');
       pma.classList.add('button--compact');
+      const importBtn = snekbox.button('Import', async () => {
+        const sqlPath = await snekbox.invokeData(() => window.api.pickSql());
+        if (sqlPath) openSafeRestoreDialog(db.name, sqlPath);
+      }, false, 'quiet');
+      importBtn.classList.add('button--compact');
+      importBtn.setAttribute('aria-label', `Import SQL vào ${db.name}`);
       const expBtn = snekbox.button('Export', () => {
         snekbox.dropdown.openForButton(expBtn, [
           { label: 'Cấu trúc + Dữ liệu', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'both'), `Đã export ${db.name}.`) },
@@ -159,10 +166,6 @@
                 loadDatabases();
               }
             });
-          } },
-          { label: 'Phục hồi (.sql)', action: async () => {
-            const sqlPath = await snekbox.invokeData(() => window.api.pickSql());
-            if (sqlPath) openSafeRestoreDialog(db.name, sqlPath);
           } }
         ];
         if (!db.isSystem) {
@@ -172,13 +175,24 @@
       }, false, 'quiet');
       moreBtn.classList.add('button--compact');
       moreBtn.setAttribute('aria-label', `Thêm thao tác cho ${db.name}`);
-      actCell.append(pma, expBtn, moreBtn);
+      actCell.append(pma, importBtn, expBtn, moreBtn);
       tr.append(nameCell, linkCell, sizeCell, actCell);
       return tr;
     }));
   }
 
+  function openFor(name) {
+    switchSubTab('list');
+    const search = document.querySelector('#database-search');
+    search.value = name;
+    document.querySelector('#database-orphan-only').checked = false;
+    snekbox.showView('databases');
+    renderList();
+    search.focus();
+  }
+
   async function loadDatabases() {
+    const load = ++databaseLoad;
     const errEl = document.querySelector('#database-error');
     const summary = document.querySelector('#databases-summary');
     if (errEl) errEl.hidden = true;
@@ -187,6 +201,7 @@
     if (srvLabel) srvLabel.textContent = server === 'mysql' ? 'MySQL' : 'MariaDB';
 
     const res = await window.api.databasesDetailed().catch(err => ({ ok: false, error: err.message }));
+    if (load !== databaseLoad) return;
     if (!res?.ok) {
       if (errEl) {
         errEl.textContent = res?.error || 'Chưa kết nối được máy chủ database.';
@@ -362,5 +377,5 @@
     }
   }
 
-  snekbox.modules.database = { init, loadDatabases, renderList, openSafeRestoreDialog };
+  snekbox.modules.database = { init, loadDatabases, renderList, openSafeRestoreDialog, openFor };
 })();

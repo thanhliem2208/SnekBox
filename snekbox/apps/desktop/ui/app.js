@@ -151,7 +151,7 @@
     if (regErr) regErr.textContent = (data.registryErrors || []).map(e => `${e.file}: ${e.error}`).join('\n');
   }
 
-  function buildCommands() {
+  function buildCommands(databases = snekbox.state.databases) {
     const items = [
       { label: 'Mở Dashboard', hint: 'Tổng quan', action: () => showView('dashboard') },
       { label: 'Mở Dịch vụ', hint: 'Services', action: () => showView('services') },
@@ -183,14 +183,16 @@
       items.push({
         label: `Dự án: ${site.host}`,
         hint: site.type.toUpperCase(),
+        name: site.name,
         action: () => snekbox.modules.projectDetail?.open(site.name)
       });
     }
-    for (const db of (snekbox.state.databases || [])) {
+    for (const db of databases) {
       items.push({
         label: `Database: ${db}`,
-        hint: 'Mở DB',
-        action: () => showView('databases')
+        hint: 'Lọc danh sách',
+        name: db,
+        action: () => snekbox.modules.database?.openFor(db)
       });
     }
     return items;
@@ -200,13 +202,23 @@
     const listEl = document.querySelector('#command-list');
     const emptyEl = document.querySelector('#command-empty');
     if (!listEl) return;
-    const q = snekbox.searchText(query);
-    const matches = cmdEntries.filter(c => !q || snekbox.searchText(`${c.label} ${c.hint}`).includes(q));
+    const q = snekbox.searchText(query).trim().replace(/\s+/g, ' ');
+    const terms = q ? q.split(' ') : [];
+    const matches = cmdEntries.map(item => {
+      const label = snekbox.searchText(item.label);
+      const name = snekbox.searchText(item.name);
+      const searchable = `${label} ${name} ${snekbox.searchText(item.hint)}`;
+      if (!terms.every(term => searchable.includes(term))) return null;
+      let score = 0;
+      if (q && (name === q || label === q)) score = 2;
+      else if (q && (name.startsWith(q) || label.startsWith(q))) score = 1;
+      return { item, score };
+    }).filter(Boolean).sort((a, b) => b.score - a.score);
     emptyEl.hidden = Boolean(matches.length);
-    listEl.replaceChildren(...matches.slice(0, 20).map(item => {
+    listEl.replaceChildren(...matches.slice(0, 20).map(({ item }) => {
       const btn = snekbox.makeEl('button', 'command-item');
       btn.type = 'button';
-      btn.append(snekbox.makeEl('span', 'command-item__label', item.label), snekbox.makeEl('span', 'command-item__hint', item.hint));
+      btn.append(snekbox.makeEl('span', 'command-item__title', item.label), snekbox.makeEl('span', 'command-item__hint', item.hint));
       btn.addEventListener('click', () => {
         document.querySelector('#dialog-command').close();
         item.action();
@@ -215,13 +227,24 @@
     }));
   }
 
-  function openCommandPalette() {
-    cmdEntries = buildCommands();
+  async function openCommandPalette() {
+    const dialog = document.querySelector('#dialog-command');
     const input = document.querySelector('#command-input');
+    if (dialog.open) {
+      input.focus();
+      return;
+    }
+    const entries = buildCommands();
+    cmdEntries = entries;
     input.value = '';
     renderCommandList('');
-    document.querySelector('#dialog-command').showModal();
+    dialog.showModal();
     input.focus();
+
+    const res = await window.api.databases().catch(() => null);
+    if (!dialog.open || cmdEntries !== entries) return;
+    cmdEntries = buildCommands(res?.ok && Array.isArray(res.data) ? res.data : []);
+    if (document.activeElement === input) renderCommandList(input.value);
   }
 
   function bindGlobalUi() {
@@ -247,10 +270,11 @@
       window.api.setSettings({ theme: next }).catch(() => {});
     });
     document.querySelector('#dialog-command').addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       const options = [...document.querySelectorAll('#command-list .command-item')];
       if (!options.length) return;
       const index = options.indexOf(document.activeElement);
-      if (event.key === 'Enter' && index < 0) {
+      if (event.key === 'Enter' && event.target.id === 'command-input') {
         event.preventDefault();
         options[0].click();
       } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {

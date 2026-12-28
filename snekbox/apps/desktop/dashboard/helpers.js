@@ -30,7 +30,6 @@ export const configKeyOf = (s, settings = {}) => {
 
 export const selectDashboardServices = (services = [], settings = {}) => {
   const dbServer = settings.databaseServer;
-  const phpRuntime = settings.phpRuntime;
   return services.filter(s => {
     if (!s) return false;
     if (s.type === 'service') {
@@ -39,10 +38,6 @@ export const selectDashboardServices = (services = [], settings = {}) => {
         return s.state === 'running';
       }
       return true;
-    }
-    if (s.type === 'runtime' && s.installed) {
-      if (s.kind === 'php') return s.id === phpRuntime;
-      return s.kind === 'node';
     }
     return false;
   });

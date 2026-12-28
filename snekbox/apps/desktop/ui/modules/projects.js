@@ -29,31 +29,31 @@
     const adminUrl = site.adminPath ? `${url}${site.adminPath}` : '';
     const items = [
       { label: 'Bắt đầu làm việc', hint: 'PHP Env', action: () => openWorkspaceLaunch(site.name) },
-      { label: site.enabled !== false ? 'Tắt dự án' : 'Bật dự án', action: () => snekbox.mutate(() => window.api.setSite({ name: site.name, enabled: site.enabled === false }), site.enabled !== false ? `Đã tắt ${site.name}.` : `Đã bật ${site.name}.`) },
       { label: 'Mở trang chi tiết', hint: 'Tab', action: () => snekbox.modules.projectDetail?.open(site.name) },
       { label: 'Mở website ↗', action: () => { window.api.projectMarkOpened(site.name); snekbox.request(() => window.api.openUrl(url)); } }
     ];
+    const openItems = [];
     if (adminUrl) {
-      items.push({ label: 'Mở trang Admin ↗', action: () => snekbox.request(() => window.api.openUrl(adminUrl)) });
+      openItems.push({ label: 'Mở trang Admin ↗', action: () => snekbox.request(() => window.api.openUrl(adminUrl)) });
     }
-    items.push(
+    openItems.push(
       { label: 'Mở Web + Editor', action: () => { snekbox.request(() => window.api.openUrl(url)); snekbox.request(() => window.api.openEditor(site.name)); } },
       { label: 'Copy domain', action: () => navigator.clipboard?.writeText(url).then(() => snekbox.toast(`Đã sao chép ${url}`, 'success')) },
-      { separator: true },
       { label: 'Mở thư mục', action: () => snekbox.request(() => window.api.openSite(site.name)) },
       { label: 'Mở Terminal tích hợp', action: () => snekbox.modules.terminal?.openForSite(site.name) },
       { label: 'Mở Terminal ngoài', action: () => snekbox.request(() => window.api.openTerminal(site.name)) }
     );
     if (site.dbName) {
-      items.push({ label: `phpMyAdmin (${site.dbName})`, action: () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${data.settings.apachePort}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(site.dbName)}`)) });
+      openItems.push({ label: `phpMyAdmin (${site.dbName})`, action: () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${data.settings.apachePort}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(site.dbName)}`)) });
     }
-    items.push(
-      { separator: true },
+    const maintenanceItems = [
       { label: 'Chỉnh sửa .env', action: () => snekbox.modules.projectDetail?.open(site.name, 'env') },
       { label: 'Xóa cache & thumbs', action: async () => {
         const res = await snekbox.invokeData(() => window.api.clearSiteCache(site.name));
         if (res) snekbox.toast(`Đã dọn ${res.removedFiles} mục cache của ${site.name}.`, 'success');
-      } },
+      } }
+    ];
+    const backupItems = [
       { label: 'Nhân bản dự án (kèm DB)', action: () => {
         snekbox.modal.promptText({
           title: `Nhân bản ${site.name}`,
@@ -69,15 +69,15 @@
         const res = await snekbox.invokeData(() => window.api.backupCreate({ name: site.name, type: site.dbName ? 'full' : 'source' }));
         if (res) snekbox.toast(`Đã tạo backup ${res.file}.`, 'success');
       } }
-    );
+    ];
     if (data.vipActive) {
-      items.push({ label: 'Deploy lên Hosting', action: () => snekbox.modules.deploy?.openForSite(site.name) });
+      backupItems.push({ label: 'Deploy lên Hosting', action: () => snekbox.modules.deploy?.openForSite(site.name) });
     }
     if (site.type === 'nasani') {
-      items.push({ label: 'Kiểm tra NASANI Tools', action: () => snekbox.modules.nasani?.openForSite(site.name) });
+      maintenanceItems.push({ label: 'Kiểm tra NASANI Tools', action: () => snekbox.modules.nasani?.openForSite(site.name) });
     }
-    items.push(
-      { separator: true },
+    const managementItems = [
+      { label: site.enabled !== false ? 'Tắt dự án' : 'Bật dự án', action: () => snekbox.mutate(() => window.api.setSite({ name: site.name, enabled: site.enabled === false }), site.enabled !== false ? `Đã tắt ${site.name}.` : `Đã bật ${site.name}.`) },
       { label: 'Đổi tên dự án', action: () => {
         snekbox.modal.promptText({
           title: `Đổi tên ${site.name}`,
@@ -94,10 +94,17 @@
         const picked = await snekbox.invokeData(() => window.api.pickFolder());
         if (picked) await snekbox.mutate(() => window.api.setSite({ name: site.name, path: picked.path }), `Đã đổi đường dẫn cho ${site.name}.`);
       } }
-    );
+    ];
     if (site.pathOverride) {
-      items.push({ label: 'Gỡ khỏi danh sách', danger: true, action: () => snekbox.mutate(() => window.api.removeSite(site.name), `Đã gỡ ${site.name}.`) });
+      managementItems.push({ label: 'Gỡ khỏi danh sách', danger: true, action: () => snekbox.mutate(() => window.api.removeSite(site.name), `Đã gỡ ${site.name}.`) });
     }
+    items.push(
+      { separator: true },
+      { label: 'Mở bằng…', children: openItems },
+      { label: 'Cấu hình & bảo trì', children: maintenanceItems },
+      { label: 'Backup & triển khai', children: backupItems },
+      { label: 'Quản lý dự án', children: managementItems }
+    );
     return items;
   }
 
@@ -192,15 +199,18 @@
         const itemWrap = snekbox.makeEl('span', 'item-name');
         const pin = snekbox.makeEl('button', 'site-pin', snekbox.state.pinnedSites.has(site.name) ? '★' : '☆');
         pin.type = 'button';
+        pin.setAttribute('aria-label', `Ghim ${site.name}`);
+        pin.setAttribute('aria-pressed', String(snekbox.state.pinnedSites.has(site.name)));
         pin.addEventListener('click', () => {
           if (snekbox.state.pinnedSites.has(site.name)) snekbox.state.pinnedSites.delete(site.name);
           else snekbox.state.pinnedSites.add(site.name);
           snekbox.savePinnedSites();
           pin.textContent = snekbox.state.pinnedSites.has(site.name) ? '★' : '☆';
+          pin.setAttribute('aria-pressed', String(snekbox.state.pinnedSites.has(site.name)));
           applyFilters();
         });
         const dot = snekbox.makeEl('span', `proj-dot${isEnabled ? ' proj-dot--on' : ''}`);
-        dot.title = isEnabled ? 'Đang chạy' : 'Đang tắt';
+        dot.title = isEnabled ? 'Dự án đã bật' : 'Dự án đã tắt';
         dot.setAttribute('aria-label', dot.title);
         const mark = snekbox.makeEl('span', `item-name__mark item-name__mark--${site.type === 'nasani' ? 'server' : site.type === 'wordpress' ? 'database' : 'runtime'}`, site.name.slice(0, 2).toUpperCase());
         const stack = snekbox.makeEl('span', 'item-name__stack');
@@ -213,18 +223,21 @@
           const u = `${site.https ? 'https://' : 'http://'}${site.host}`;
           navigator.clipboard?.writeText(u).then(() => snekbox.toast(`Đã sao chép ${u}`, 'success'));
         });
-        stack.append(link, sub);
-        itemWrap.append(pin, dot, mark, stack);
+        const metadata = snekbox.makeEl('span', 'project-row__meta');
+        metadata.append(sub);
+        stack.append(link, metadata);
+        mark.append(dot);
+        itemWrap.append(pin, mark, stack);
         if (site.tag) {
           const tag = snekbox.makeEl('span', `tag-badge${site.color ? ' tag-badge--' + site.color : ''}`, site.tag);
-          itemWrap.append(tag);
+          metadata.append(tag);
         }
         nameCell.append(itemWrap);
 
         const phpCell = snekbox.makeEl('td', 'data-table__cell');
         const phpSelect = snekbox.makeEl('select', 'field field--compact');
         phpSelect.setAttribute('aria-label', `PHP cho ${site.name}`);
-        phpSelect.append(Object.assign(snekbox.makeEl('option', 'field__option', `Mặc định (${data.settings.phpRuntime})`), { value: '' }));
+        phpSelect.append(Object.assign(snekbox.makeEl('option', 'field__option', `${runtimes.find(runtime => runtime.id === data.settings.phpRuntime)?.name || data.settings.phpRuntime} · mặc định`), { value: '' }));
         runtimes.forEach(rt => {
           const opt = snekbox.makeEl('option', 'field__option', rt.name + (rt.installed ? '' : ' · chưa cài'));
           opt.value = rt.id;
@@ -248,6 +261,7 @@
         const https = document.createElement('input');
         https.type = 'checkbox';
         https.className = 'switch__input';
+        https.setAttribute('aria-label', `HTTPS cho ${site.name}`);
         https.checked = Boolean(site.https);
         https.disabled = Boolean(data.settings.httpsAllSites);
         https.addEventListener('change', () => snekbox.mutate(() => window.api.setSite({ name: site.name, https: https.checked }), `Đã cập nhật HTTPS cho ${site.name}.`));
@@ -256,21 +270,22 @@
 
         const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
         const workBtn = snekbox.button('Làm việc', () => openWorkspaceLaunch(site.name));
-        workBtn.classList.add('button--compact');
+        workBtn.classList.add('button--compact', 'project-row__work');
         const webBtn = snekbox.button('↗', () => {
           window.api.projectMarkOpened(site.name);
           const u = `${site.https ? 'https://' : 'http://'}${site.host}:${site.https ? data.settings.apacheSslPort : data.settings.apachePort}`;
           snekbox.request(() => window.api.openUrl(u));
         }, false, 'quiet');
-        webBtn.classList.add('button--compact');
+        webBtn.classList.add('button--compact', 'project-row__web');
+        webBtn.disabled = !isEnabled;
         webBtn.title = 'Mở website';
         webBtn.setAttribute('aria-label', `Mở website ${site.name}`);
         const moreBtn = snekbox.button('⋯', () => snekbox.dropdown.openForButton(moreBtn, buildSiteMenuItems(site, data)), false, 'quiet');
         moreBtn.classList.add('button--compact');
         moreBtn.setAttribute('aria-label', `Thêm thao tác cho ${site.name}`);
-        actCell.append(workBtn);
-        if (isEnabled) actCell.append(webBtn);
-        actCell.append(moreBtn);
+        const actions = snekbox.makeEl('div', 'project-row__actions');
+        actions.append(workBtn, webBtn, moreBtn);
+        actCell.append(actions);
 
         row.append(checkCell, nameCell, phpCell, dbCell, sslCell, actCell);
         return row;

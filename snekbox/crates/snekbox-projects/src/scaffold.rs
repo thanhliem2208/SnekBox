@@ -243,19 +243,17 @@ pub fn random_key() -> String {
     buf.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-pub fn read_env_template(source_dir: &str) -> String {
+pub fn read_env_template(source_dir: &str) -> Result<String> {
     if !source_dir.trim().is_empty() {
         let base = Path::new(source_dir);
         for name in [".env", ".env.example"] {
             let p = base.join(name);
-            if p.exists() {
-                if let Ok(raw) = fs::read_to_string(p) {
-                    return raw;
-                }
+            if p.try_exists()? {
+                return Ok(fs::read_to_string(p)?);
             }
         }
     }
-    "ENVIRONMENT=dev\nCACHE_CSS=false\nCACHE_JS=false\nRANDOMKEY=\nSITE_PATH=/\nAPP_URL=\"http://localhost${SITE_PATH}\"\nAPP_TIMEZONE=Asia/Ho_Chi_Minh\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=\nDB_USERNAME=root\nDB_PASSWORD=\n".into()
+    Ok("ENVIRONMENT=dev\nCACHE_CSS=false\nCACHE_JS=false\nRANDOMKEY=\nSITE_PATH=/\nAPP_URL=\"http://localhost${SITE_PATH}\"\nAPP_TIMEZONE=Asia/Ho_Chi_Minh\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=\nDB_USERNAME=root\nDB_PASSWORD=\n".into())
 }
 
 pub fn normalize_env_vars(vars: &HashMap<String, String>) -> HashMap<String, String> {
@@ -284,28 +282,40 @@ pub fn normalize_env_vars(vars: &HashMap<String, String>) -> HashMap<String, Str
 
 pub fn render_env(template: &str, vars: &HashMap<String, String>) -> String {
     let normalized = normalize_env_vars(vars);
-    let mut out_lines = Vec::new();
+    let assignments = regex::Regex::new(concat!(
+        r"(?m)^\x{feff}?[ \t]*(?:export[ \t]+)?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*",
+        r#"(?P<value>"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|[^\r\n#]*?)"#,
+        r"(?P<suffix>[ \t]*(?:#[^\r\n]*)?\r?$)",
+    )).expect("valid dotenv assignment pattern");
+    let mut output = String::new();
     let mut seen = std::collections::HashSet::new();
-    for line in template.lines() {
-        let trimmed = line.trim();
-        if let Some((k, _)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if !key.starts_with('#') {
-                if let Some(val) = normalized.get(key) {
-                    seen.insert(key.to_string());
-                    out_lines.push(format!("{}={}", key, val));
-                    continue;
-                }
-            }
+    let mut cursor = 0;
+    for assignment in assignments.captures_iter(template) {
+        let key = assignment.name("key").unwrap().as_str();
+        let Some(replacement) = normalized.get(key) else { continue };
+        let value = assignment.name("value").unwrap();
+        output.push_str(&template[cursor..value.start()]);
+        output.push_str(replacement);
+        if assignment["suffix"].starts_with('#') {
+            output.push(' ');
         }
-        out_lines.push(line.to_string());
+        cursor = value.end();
+        seen.insert(key);
     }
-    for (k, v) in &normalized {
-        if !seen.contains(k) {
-            out_lines.push(format!("{}={}", k, v));
+    output.push_str(&template[cursor..]);
+    let newline = if template.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut missing: Vec<_> = normalized.keys().filter(|k| !seen.contains(k.as_str())).collect();
+    missing.sort();
+    for key in missing {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push_str(newline);
         }
+        output.push_str(key);
+        output.push('=');
+        output.push_str(&normalized[key]);
+        output.push_str(newline);
     }
-    format!("{}\n", out_lines.join("\n"))
+    output
 }
 
 pub fn compute_db_name(parent: &str, folder: &str) -> String {
@@ -426,18 +436,24 @@ where
     };
     fs::create_dir_all(&base_dir)?;
     let dest_dir = base_dir.join(&folder);
-    if dest_dir.exists() {
-        if !overwrite {
-            return Err(SnekBoxError::Conflict("Thư mục dự án đã tồn tại.".into()));
+    let replacing = dest_dir.try_exists()?;
+    if replacing && !overwrite {
+        return Err(SnekBoxError::Conflict("Thư mục dự án đã tồn tại.".into()));
+    }
+    let prepared = base_dir.join(format!(".scaffold-{}", uuid::Uuid::new_v4()));
+    if !source_path.is_empty() && !matches!(source_type, "zip" | "git") {
+        let source = Path::new(source_path).canonicalize()?;
+        if base_dir.canonicalize()?.starts_with(&source)
+            || (replacing && source.starts_with(dest_dir.canonicalize()?))
+        {
+            return Err(SnekBoxError::Validation("Thư mục nguồn và đích phải tách biệt.".into()));
         }
-        fs::remove_dir_all(&dest_dir)?;
     }
 
-    let mut created_dest = false;
     let mut created_db = false;
     let mut env_content = String::new();
 
-    let run_res = (|| -> Result<()> {
+    let run_res = (|| -> Result<Option<PathBuf>> {
         on_progress(json!({ "stage": "source", "label": "Đang chuẩn bị mã nguồn…", "percent": 20 }));
         match source_type {
             "zip" => {
@@ -449,16 +465,14 @@ where
                 let ex_res = (|| -> Result<()> {
                     extract_zip_safe(Path::new(source_path), &staging)?;
                     let root = find_single_root(&staging);
-                    copy_folder(&root, &dest_dir, false)?;
+                    copy_folder(&root, &prepared, false)?;
                     Ok(())
                 })();
                 let _ = fs::remove_dir_all(&staging);
                 ex_res?;
-                created_dest = true;
             }
             "git" => {
-                clone_repo(git_url, &dest_dir)?;
-                created_dest = true;
+                clone_repo(git_url, &prepared)?;
             }
             _ => {
                 if !source_path.trim().is_empty() {
@@ -466,25 +480,24 @@ where
                     if !src.exists() {
                         return Err(SnekBoxError::NotFound("Không tìm thấy thư mục nguồn.".into()));
                     }
-                    copy_folder(src, &dest_dir, speed_mode != "full")?;
+                    copy_folder(src, &prepared, speed_mode != "full")?;
                 } else {
-                    fs::create_dir_all(&dest_dir)?;
+                    fs::create_dir_all(&prepared)?;
                     fs::write(
-                        dest_dir.join("index.php"),
+                        prepared.join("index.php"),
                         format!("<?php\necho '<h1>{}</h1><p>PHP ' . PHP_VERSION . '</p>';\n", site_name),
                     )?;
                 }
-                created_dest = true;
             }
         }
 
         on_progress(json!({ "stage": "env", "label": "Đang tạo file .env…", "percent": 55 }));
-        let tpl_source = if source_type == "folder" && !source_path.trim().is_empty() {
-            source_path.to_string()
+        let env_path = dest_dir.join(".env");
+        let tpl = if replacing && env_path.try_exists()? {
+            fs::read_to_string(env_path)?
         } else {
-            dest_dir.display().to_string()
+            read_env_template(&prepared.to_string_lossy())?
         };
-        let tpl = read_env_template(&tpl_source);
         let mut merged_env = normalize_env_vars(env_vars);
         merged_env.entry("RANDOMKEY".into()).or_insert_with(random_key);
         if !db_name.is_empty() {
@@ -493,7 +506,7 @@ where
                 .or_insert_with(|| db_name.to_string());
         }
         env_content = render_env(&tpl, &merged_env);
-        fs::write(dest_dir.join(".env"), &env_content)?;
+        snekbox_storage::write_text_atomic(&prepared.join(".env"), &env_content, false)?;
 
         if db_mode != "none" && !db_name.trim().is_empty() {
             on_progress(json!({ "stage": "database", "label": "Đang khởi tạo database…", "percent": 75 }));
@@ -516,19 +529,33 @@ where
                 _ => {}
             }
         }
-        Ok(())
+        if replacing {
+            let backup = base_dir.join(format!(".scaffold-old-{}", uuid::Uuid::new_v4()));
+            fs::rename(&dest_dir, &backup)?;
+            if let Err(err) = fs::rename(&prepared, &dest_dir) {
+                fs::rename(&backup, &dest_dir)?;
+                return Err(err.into());
+            }
+            return Ok(Some(backup));
+        } else {
+            fs::rename(&prepared, &dest_dir)?;
+        }
+        Ok(None)
     })();
 
     if let Err(err) = run_res {
-        if created_dest && dest_dir.exists() {
-            let _ = fs::remove_dir_all(&dest_dir);
-        }
         if created_db && !db_name.trim().is_empty() {
             if let Some(client) = db_client {
                 let _ = client.drop(db_name, db_name);
             }
         }
+        if prepared.try_exists()? {
+            fs::remove_dir_all(&prepared)?;
+        }
         return Err(err);
+    }
+    if let Ok(Some(backup)) = run_res {
+        fs::remove_dir_all(backup)?;
     }
 
     let relative_path = if parent_clean.is_empty() {
@@ -548,4 +575,77 @@ where
         "dbMode": db_mode,
         "envContent": env_content
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn create(www: &Path, source: &Path, db_mode: &str) -> Result<Value> {
+        let vars = HashMap::from([("randomKey".into(), "new-key".into())]);
+        scaffold_project(
+            www, "", "shop", "folder", source.to_str().unwrap(), "", "full",
+            true, false, &vars, None, "shop_db", db_mode, "", "", &www.join("tmp"), |_| {},
+        )
+    }
+
+    #[test]
+    fn overwriting_preserves_custom_destination_settings_and_formatting() {
+        let root = tempdir().unwrap();
+        let source = root.path().join("source");
+        let www = root.path().join("www");
+        let destination = www.join("shop");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(source.join(".env"), "TEMPLATE_ONLY=yes\n").unwrap();
+        let original = "\u{feff}export DB_DATABASE = old  # database\r\nCUSTOM=\"a=b#c\"\r\nNOTE=\"first\r\nRANDOMKEY=literal\r\nlast\"\r\n# RANDOMKEY=disabled\r\nRANDOMKEY=old";
+        fs::write(destination.join(".env"), original).unwrap();
+        create(&www, &source, "none").unwrap();
+        let expected = original.replace(" = old ", " = shop_db ").replace("RANDOMKEY=old", "RANDOMKEY=new-key");
+        assert_eq!(fs::read_to_string(destination.join(".env")).unwrap(), expected);
+        assert_eq!(fs::read_to_string(source.join(".env")).unwrap(), "TEMPLATE_ONLY=yes\n");
+    }
+
+    #[test]
+    fn fresh_project_keeps_source_settings_and_appends_missing_keys() {
+        let root = tempdir().unwrap();
+        let source = root.path().join("source");
+        let www = root.path().join("www");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join(".env.example"), "EXAMPLE_ONLY=yes\n").unwrap();
+        fs::write(source.join(".env"), "DB_PASSWORD='custom'\r\nFEATURE=true").unwrap();
+        create(&www, &source, "none").unwrap();
+        assert_eq!(fs::read_to_string(www.join("shop/.env")).unwrap(),
+            "DB_PASSWORD='custom'\r\nFEATURE=true\r\nDB_DATABASE=shop_db\r\nRANDOMKEY=new-key\r\n");
+    }
+
+    #[test]
+    fn failed_creation_leaves_original_env_on_disk() {
+        let root = tempdir().unwrap();
+        let www = root.path().join("www");
+        let source = root.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(www.join("shop")).unwrap();
+        let original = b"MY_FEATURE=custom\n";
+        fs::write(www.join("shop/.env"), original).unwrap();
+        assert!(create(&www, &source, "empty").is_err());
+        assert_eq!(fs::read(www.join("shop/.env")).unwrap(), original);
+        assert_eq!(fs::read_dir(www).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn example_is_used_only_when_source_env_is_absent() {
+        let root = tempdir().unwrap();
+        let source = root.path().join("source");
+        let www = root.path().join("www");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join(".env.example"), "CUSTOM=example\n").unwrap();
+        create(&www, &source, "none").unwrap();
+        let env_path = www.join("shop/.env");
+        assert!(fs::read_to_string(&env_path).unwrap().starts_with("CUSTOM=example\n"));
+        fs::write(&env_path, [0xff, 0xfe, 0x41]).unwrap();
+        assert!(create(&www, &source, "none").is_err());
+        assert_eq!(fs::read(env_path).unwrap(), [0xff, 0xfe, 0x41]);
+    }
 }

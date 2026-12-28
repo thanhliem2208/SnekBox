@@ -19,12 +19,6 @@ snekbox.state = {
   databasesDetailed: [],
   pinnedSites: new Set(),
   selectedProjectNames: new Set(),
-  logPaused: false,
-  logSource: '',
-  logLines: [],
-  logRead: 0,
-  logReading: false,
-  logMessage: '',
   labels: {
     running: 'Đang chạy',
     stopped: 'Đã dừng',

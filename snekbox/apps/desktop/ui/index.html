@@ -12,6 +12,7 @@
   <link class="document__style" rel="stylesheet" href="media.css">
 </head>
 <body class="workspace" data-sidebar="expanded">
+  <a class="skip-link" href="#main-content">Đến nội dung chính</a>
   <div class="window-drag" aria-hidden="true"></div>
   <aside class="sidebar">
     <div class="sidebar__head-row">
@@ -173,7 +174,7 @@
     </div>
   </aside>
 
-  <main class="dashboard">
+  <main class="dashboard" id="main-content" tabindex="-1">
     <div class="topbar">
       <div class="dt-toolbar-slot" id="devtool-toolbar"></div>
       <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-label="Mở menu điều hướng" aria-controls="main-navigation" aria-expanded="false">☰</button>
@@ -304,7 +305,7 @@
       </details>
       <div class="dash-main">
         <section class="panel dash-projects-panel" aria-labelledby="dash-recent-title">
-          <header class="panel__header">
+          <header class="panel__header dash-projects-header">
             <div class="panel__heading">
               <h2 class="panel__title" id="dash-recent-title">Dự án gần đây</h2>
               <span class="panel__count" id="dash-projects-count">0</span>
@@ -351,9 +352,14 @@
     </section>
 
     <section class="tab-view" id="view-services" aria-labelledby="title-services" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-services">Dịch vụ</h1>
+          <h1 class="page-header__title" id="title-services"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect class="icon__shape" x="2" y="3" width="20" height="8" rx="2"></rect>
+            <rect class="icon__shape" x="2" y="13" width="20" height="8" rx="2"></rect>
+            <line class="icon__shape" x1="6" y1="7" x2="6.01" y2="7"></line>
+            <line class="icon__shape" x1="6" y1="17" x2="6.01" y2="17"></line>
+          </svg></span>Dịch vụ</h1>
           <span class="tag-badge tag-badge--accent" id="services-summary">0/0 chạy</span>
         </div>
         <div class="page-header__actions">
@@ -427,16 +433,19 @@
       </section>
     </section>
 
-    <section class="tab-view" id="view-sites" aria-labelledby="title-sites" hidden>
-      <header class="dash-header">
+    <section class="tab-view projects-page" id="view-sites" aria-labelledby="title-sites" hidden>
+      <header class="workspace-header dash-header projects-page__header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-sites">Dự án</h1>
-          <span class="tag-badge tag-badge--accent" id="sites-summary">0 dự án</span>
+          <h1 class="page-header__title" id="title-sites"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle class="icon__shape" cx="12" cy="12" r="9"></circle>
+            <path class="icon__shape" d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>
+          </svg></span>Dự án</h1>
+          <span class="projects-page__summary" id="sites-summary">0 dự án</span>
         </div>
         <div class="page-header__actions">
           <button class="button button--quiet button--compact" id="open-www" type="button">Thư mục</button>
-          <button class="button button--compact" id="open-create-site" type="button">+ Site</button>
-          <button class="button button--primary button--compact" id="open-scaffold-site" type="button">⚡ Tạo nhanh</button>
+          <button class="button button--compact" id="open-create-site" type="button">+ Thêm dự án</button>
+          <button class="button button--primary button--compact" id="open-scaffold-site" type="button">Tạo nhanh</button>
         </div>
       </header>
 
@@ -456,7 +465,10 @@
 
       <div class="proj-bar">
         <div class="proj-bar__filters">
-          <input class="field field--compact proj-bar__search" id="site-search" type="search" aria-label="Tìm dự án" placeholder="Tìm dự án, domain, DB…">
+          <div class="search proj-bar__search">
+            <span class="search__icon" aria-hidden="true"></span>
+            <input class="field field--compact field--search" id="site-search" type="search" aria-label="Tìm dự án" placeholder="Tìm dự án, domain, database…">
+          </div>
           <select class="field field--compact" id="site-filter-type" aria-label="Lọc framework">
             <option class="field__option" value="all">Mọi loại</option>
             <option class="field__option" value="nasani">NASANI</option>
@@ -469,9 +481,9 @@
           </select>
         </div>
         <div class="proj-bar__tools">
-          <button class="svc-config-chip" id="sync-hosts" type="button">Đồng bộ hosts</button>
-          <button class="svc-config-chip" id="trust-ca" type="button">SSL CA</button>
-          <button class="svc-config-chip" id="restart-apache" type="button">↻ Apache</button>
+          <button class="svc-config-chip" id="sync-hosts" type="button" title="Đồng bộ tên miền dự án vào file hosts">Đồng bộ hosts</button>
+          <button class="svc-config-chip" id="trust-ca" type="button" title="Cài chứng chỉ SSL CA cho HTTPS local">SSL CA</button>
+          <button class="svc-config-chip" id="restart-apache" type="button" title="Khởi động lại Apache">↻ Apache</button>
         </div>
       </div>
 
@@ -496,7 +508,7 @@
         </div>
       </section>
 
-      <section class="panel" id="sites-table-wrap" aria-label="Bảng danh sách dự án">
+      <section class="panel projects-table" id="sites-table-wrap" aria-label="Bảng danh sách dự án">
         <div class="table-wrap" id="sites-table-region" tabindex="0" role="region" aria-label="Bảng cấu hình dự án">
           <table class="data-table" id="sites-table">
             <thead class="data-table__head">
@@ -624,9 +636,13 @@
     </section>
 
     <section class="tab-view" id="view-databases" aria-labelledby="title-databases" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-databases">Database</h1>
+          <h1 class="page-header__title" id="title-databases"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <ellipse class="icon__shape" cx="12" cy="5" rx="8" ry="3"></ellipse>
+            <path class="icon__shape" d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"></path>
+            <path class="icon__shape" d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"></path>
+          </svg></span>Database</h1>
           <span class="tag-badge tag-badge--accent" id="database-server-value">MariaDB</span>
           <span class="db-header__summary" id="databases-summary">0 database</span>
         </div>
@@ -739,9 +755,12 @@
     </section>
 
     <section class="tab-view" id="view-terminal" aria-labelledby="title-terminal" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-terminal">Terminal</h1>
+          <h1 class="page-header__title" id="title-terminal"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline class="icon__shape" points="4 17 10 11 4 5"></polyline>
+            <line class="icon__shape" x1="12" y1="19" x2="20" y2="19"></line>
+          </svg></span>Terminal</h1>
           <kbd class="term-kbd">Ctrl + `</kbd>
         </div>
         <div class="page-header__actions">
@@ -773,9 +792,13 @@
     </section>
 
     <section class="tab-view" id="view-git" aria-labelledby="title-git" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-git">Git</h1>
+          <h1 class="page-header__title" id="title-git"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle class="icon__shape" cx="18" cy="18" r="3"></circle>
+            <circle class="icon__shape" cx="6" cy="6" r="3"></circle>
+            <path class="icon__shape" d="M6 21V9a9 9 0 0 0 9 9"></path>
+          </svg></span>Git</h1>
           <span class="tag-badge tag-badge--accent" id="git-branch-badge">Chưa chọn</span>
         </div>
         <div class="page-header__actions">
@@ -837,9 +860,13 @@
     </section>
 
     <section class="tab-view" id="view-backup" aria-labelledby="title-backup" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-backup">Backup</h1>
+          <h1 class="page-header__title" id="title-backup"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="icon__shape" d="M12 3v12"></path>
+            <path class="icon__shape" d="m8 11 4 4 4-4"></path>
+            <path class="icon__shape" d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+          </svg></span>Backup</h1>
           <span class="tag-badge tag-badge--accent" id="backup-count">0 bản</span>
         </div>
         <div class="page-header__actions">
@@ -942,9 +969,12 @@
     </section>
 
     <section class="tab-view" id="view-nasani" aria-labelledby="title-nasani" hidden>
-      <header class="page-header">
+      <header class="workspace-header page-header">
         <div class="page-header__heading">
-          <h1 class="page-header__title" id="title-nasani">NASANI Tools</h1>
+          <h1 class="page-header__title" id="title-nasani"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="icon__shape" d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path class="icon__shape" d="m9 12 2 2 4-4"></path>
+          </svg></span>NASANI Tools</h1>
           <p class="page-header__desc">Kiểm tra quy chuẩn NASANICORE, dọn thumbs/upload thừa, chỉnh config type-*.php và chuyển domain.</p>
         </div>
         <div class="page-header__actions">
@@ -1160,9 +1190,11 @@
     </section>
 
     <section class="tab-view" id="view-tools" aria-labelledby="title-tools" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-tools">Công cụ</h1>
+          <h1 class="page-header__title" id="title-tools"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="icon__shape" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+          </svg></span>Công cụ</h1>
         </div>
       </header>
 
@@ -1230,9 +1262,14 @@
     </section>
 
     <section class="tab-view" id="view-logs" aria-labelledby="title-logs" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-logs">Nhật ký</h1>
+          <h1 class="page-header__title" id="title-logs"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="icon__shape" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline class="icon__shape" points="14 2 14 8 20 8"></polyline>
+            <line class="icon__shape" x1="8" y1="13" x2="16" y2="13"></line>
+            <line class="icon__shape" x1="8" y1="17" x2="13" y2="17"></line>
+          </svg></span>Nhật ký</h1>
           <span class="status status--running" id="log-status">Trực tiếp</span>
           <span class="log-header__count" id="log-count" role="status">0 dòng</span>
         </div>
@@ -1242,7 +1279,7 @@
           <button class="button button--quiet button--compact" id="log-copy" type="button" disabled>Sao chép</button>
           <button class="button button--quiet button--compact" id="clear-logs" type="button">Xóa</button>
           <button class="button button--compact" id="log-pause" type="button">Tạm dừng</button>
-          <button class="button button--primary button--compact" id="refresh-logs" type="button" title="Tải lại">↻</button>
+          <button class="button button--primary button--compact" id="refresh-logs" type="button" title="Tải lại nhật ký" aria-label="Tải lại nhật ký">↻</button>
         </div>
       </header>
 
@@ -1267,9 +1304,12 @@
     </section>
 
     <section class="tab-view" id="view-settings" aria-labelledby="title-settings" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-settings">Cài đặt</h1>
+          <h1 class="page-header__title" id="title-settings"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle class="icon__shape" cx="12" cy="12" r="3"></circle>
+            <path class="icon__shape" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"></path>
+          </svg></span>Cài đặt</h1>
           <span class="status status--stopped" id="vip-status-badge">Chưa kích hoạt</span>
         </div>
         <div class="page-header__actions">
@@ -1504,9 +1544,15 @@
     </section>
 
     <section class="tab-view" id="view-multilang" aria-labelledby="title-multilang" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-multilang">Đa ngôn ngữ</h1>
+          <h1 class="page-header__title" id="title-multilang"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="icon__shape" d="M5 8l6 6"></path>
+            <path class="icon__shape" d="M4 14l6-6 2-3"></path>
+            <path class="icon__shape" d="M2 5h12"></path>
+            <path class="icon__shape" d="M22 22l-5-10-5 10"></path>
+            <path class="icon__shape" d="M14 18h6"></path>
+          </svg></span>Đa ngôn ngữ</h1>
           <span class="status" id="ml-scan-source-badge">Chưa quét</span>
         </div>
         <div class="page-header__actions">
@@ -1639,9 +1685,13 @@
     </section>
 
     <section class="tab-view" id="view-deploy" aria-labelledby="title-deploy" hidden>
-      <header class="dash-header">
+      <header class="workspace-header dash-header">
         <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-deploy">Deploy</h1>
+          <h1 class="page-header__title" id="title-deploy"><span class="workspace-header__mark" aria-hidden="true"><svg class="workspace-header__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="icon__shape" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline class="icon__shape" points="17 8 12 3 7 8"></polyline>
+            <line class="icon__shape" x1="12" y1="3" x2="12" y2="15"></line>
+          </svg></span>Deploy</h1>
           <span class="tag-badge tag-badge--accent" id="deploy-env-badge">Chưa chọn</span>
         </div>
         <div class="page-header__actions" id="deploy-header-actions">
@@ -2237,8 +2287,8 @@
 
         <aside class="scaffold-preview">
           <div class="scaffold-preview__head">
-            <h3 class="scaffold-section__title">Xem trước .env</h3>
-            <button class="button button--quiet button--compact" id="scaffold-copy-env" type="button">Copy .env</button>
+            <h3 class="scaffold-section__title">Các biến .env sẽ cập nhật</h3>
+            <button class="button button--quiet button--compact" id="scaffold-copy-env" type="button">Sao chép các biến</button>
           </div>
           <pre class="scaffold-env" id="scaffold-env-preview"></pre>
           <div class="scaffold-meta">
@@ -2322,7 +2372,7 @@
   <dialog class="modal" id="db-restore-dialog" aria-labelledby="db-restore-title">
     <form class="modal__box" id="db-restore-form">
       <header class="modal__header">
-        <h2 class="modal__title" id="db-restore-title">Xác nhận phục hồi Database (Local)</h2>
+        <h2 class="modal__title" id="db-restore-title">Import SQL vào database</h2>
         <button class="button button--quiet button--compact" id="db-restore-cancel" type="button" aria-label="Đóng">✕</button>
       </header>
       <div class="panel-body">
@@ -2335,7 +2385,7 @@
       </div>
       <footer class="modal__actions">
         <button class="button button--quiet" id="db-restore-abort" type="button">Hủy</button>
-        <button class="button button--danger" type="submit">Xác nhận phục hồi</button>
+        <button class="button button--danger" type="submit">Xác nhận Import</button>
       </footer>
     </form>
   </dialog>
@@ -2794,6 +2844,7 @@
   <script class="document__script" src="modules/assistant.js"></script>
   <script class="document__script" src="app.js"></script>
   <script class="document__script" src="bridge/v2-storage-migration.js"></script>
+  <script class="document__script" src="components/motion.js"></script>
 
 </body>
 </html>

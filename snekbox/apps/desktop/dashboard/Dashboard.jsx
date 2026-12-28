@@ -40,6 +40,7 @@ import {
 
 const stack = window.SnekBox;
 const api = window.api;
+const spring = { type: "spring", stiffness: 400, damping: 30 };
 const labels = {
   running: "Đang chạy",
   stopped: "Đã dừng",
@@ -62,7 +63,7 @@ function ActionButton({ label, children, ...props }) {
       type="button"
       title={label}
       aria-label={label}
-      whileTap={{ scale: 0.97 }}
+      whileTap={{ scale: 0.98 }}
       {...props}
     >
       {children}
@@ -386,7 +387,7 @@ function Card({
 
   if (list) {
     return (
-      <article
+      <motion.article layout="position" layoutId={"service-" + s.id} initial={{ opacity: 0, filter: "blur(4px)" }} animate={{ opacity: 1, filter: "blur(0px)" }} exit={{ opacity: 0, filter: "blur(4px)" }}
         className={
           "dt-card dt-row " +
           (selected ? "dt-card--selected " : "") +
@@ -426,12 +427,12 @@ function Card({
         <span className="dt-value dt-value--cpu">{cpuText}</span>
         <span className="dt-value dt-value--ram">{ramText}</span>
         {actionsControl}
-      </article>
+      </motion.article>
     );
   }
 
   return (
-    <article
+    <motion.article layout="position" layoutId={"service-" + s.id} initial={{ opacity: 0, filter: "blur(4px)" }} animate={{ opacity: 1, filter: "blur(0px)" }} exit={{ opacity: 0, filter: "blur(4px)" }}
       className={
         "dt-card " +
         (selected ? "dt-card--selected " : "") +
@@ -502,13 +503,13 @@ function Card({
         {portControl}
         {actionsControl}
       </div>
-    </article>
+    </motion.article>
   );
 }
 
 function ErrorState({ message, onRetry }) {
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={spring}>
       <div className="dt-console dt-console--error">
         <header className="dt-heading">
           <div className="dt-heading__copy">
@@ -762,6 +763,14 @@ function Dashboard({ data }) {
   };
 
   const { running, total } = countServiceScope(runnable, settings);
+  function metricTotal(key, divisor, unit) {
+    const values = runnable.filter((service) => service.state === "running").map((service) => metrics[service.id]?.[key]);
+    if (!values.length) return "0" + unit;
+    if (!values.every(Number.isFinite)) return "—";
+    const totalValue = values.reduce((sum, value) => sum + value, 0) / divisor;
+    return totalValue.toLocaleString("vi-VN", { maximumFractionDigits: key === "cpu" ? 1 : 0 }) + unit;
+  }
+
   const tabs = buildLogTabs(runnable, settings, source);
   const filtered = services.filter(
     (s) => filter === "all" || serviceState(s) === filter,
@@ -784,7 +793,7 @@ function Dashboard({ data }) {
   };
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={spring}>
       <div className="dt-console">
         {toolbarSlot &&
           createPortal(
@@ -823,14 +832,33 @@ function Dashboard({ data }) {
             actionSlot,
           )}
 
-        <header className="dt-heading">
-          <div className="dt-heading__copy">
-            <h1 className="dt-title" id="title-dashboard">
-              Local Services
-            </h1>
+        <section className="dt-overview" aria-labelledby="title-dashboard">
+          <header className="dt-overview__hero">
+            <div className="dt-overview__copy">
+              <span className="dt-overview__host"><Terminal className="dt-overview__host-icon" size={13} /> localhost</span>
+              <h1 className="dt-overview__title" id="title-dashboard">Local Services</h1>
+              <div className="dt-overview__metrics">
+                <span className="dt-overview__metric">CPU <strong className="dt-overview__value">{metricTotal("cpu", 1, "%")}</strong></span>
+                <span className="dt-overview__metric">RAM <strong className="dt-overview__value">{metricTotal("ram", 1048576, " MiB")}</strong></span>
+              </div>
+            </div>
+            <div className="dt-machine" aria-hidden="true">
+              <div className="dt-machine__stack">
+                {[0, 1, 2].map((layer) => <span key={layer} className="dt-machine__plate" style={{ "--layer": layer }} />)}
+                <Terminal className="dt-machine__glyph" size={34} />
+              </div>
+            </div>
+          </header>
+          <div className="dt-capacity">
+            <span className="dt-capacity__label"><Server className="dt-capacity__icon" size={15} /> Dịch vụ đang chạy</span>
+            <strong className="dt-capacity__number">{running}<span className="dt-capacity__total"> / {total}</span></strong>
+            <div className="dt-capacity__meter" aria-hidden="true">
+              {Array.from({ length: 32 }, (_, i) => <span key={i} className={"dt-capacity__tick" + (i < Math.round(32 * running / (total || 1)) ? " dt-capacity__tick--active" : "")} />)}
+            </div>
           </div>
-        </header>
+        </section>
 
+        <h2 className="dt-services-title">Dịch vụ <span className="dt-services-title__count">{filtered.length}</span></h2>
         <div className="dt-controls">
           <label className="dt-filter">
             <SlidersHorizontal className="dt-filter__icon" size={13} />
@@ -867,8 +895,9 @@ function Dashboard({ data }) {
           </div>
         </div>
 
-        {filtered.length > 0 ? (
+        {services.length > 0 && (
           <div className={"dt-grid " + (list ? "dt-grid--list" : "")}>
+            <AnimatePresence initial={false}>
             {filtered.map((s) => (
               <Card
                 key={s.id}
@@ -892,8 +921,10 @@ function Dashboard({ data }) {
                 }
               />
             ))}
+            </AnimatePresence>
           </div>
-        ) : (
+        )}
+        {filtered.length === 0 && (
           <div className="dt-empty-card">
             <p className="dt-empty-card__text">
               {services.length
@@ -953,8 +984,8 @@ function Dashboard({ data }) {
                       layoutId="log-tab"
                       transition={{
                         type: "spring",
-                        stiffness: 420,
-                        damping: 34,
+                        stiffness: 400,
+                        damping: 30,
                       }}
                     />
                   )}
@@ -1062,12 +1093,38 @@ function Dashboard({ data }) {
   );
 }
 
+function WorkspaceTabIndicators() {
+  const [tabs, setTabs] = useState([]);
+
+  useEffect(() => {
+    const groups = Array.from(document.querySelectorAll(".tab-view .sub-tabs"));
+    function syncTabs() {
+      const next = groups.map(group => group.querySelector(".sub-tab--active"));
+      setTabs(previous => previous.length === next.length && previous.every((tab, index) => tab === next[index]) ? previous : next);
+    }
+    const observer = new MutationObserver(syncTabs);
+    groups.forEach(group => observer.observe(group, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true }));
+    syncTabs();
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <MotionConfig reducedMotion="user" transition={spring}>
+      {tabs.map((tab, index) => tab && createPortal(
+        <motion.span className="sub-tab__indicator" layoutId={"workspace-tab-" + index} aria-hidden="true" />,
+        tab,
+        "workspace-tab-" + index,
+      ))}
+    </MotionConfig>
+  );
+}
+
 const mountNode = document.getElementById("devtool-dashboard");
 const root = mountNode ? createRoot(mountNode) : null;
 
 window.devtoolDashboard = {
   render: (data) => {
-    if (root && data) root.render(<Dashboard data={data} />);
+    if (root && data) root.render(<><WorkspaceTabIndicators /><Dashboard data={data} /></>);
   },
   renderError: (message, onRetry) => {
     if (root) {

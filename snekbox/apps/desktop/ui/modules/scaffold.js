@@ -4,7 +4,6 @@
   let presets = [];
   let step = 1;
   let customDbName = false;
-  let envTemplate = '';
   let pickedZipPath = '';
 
   function normProj(v) {
@@ -62,18 +61,10 @@
     const dbPort = document.querySelector('#scaffold-db-port').value.trim() || '3306';
     const randKey = document.querySelector('#scaffold-random-key').value.trim();
 
-    let lines = (envTemplate || 'ENVIRONMENT=dev\nRANDOMKEY=\nSITE_PATH=/\nAPP_URL=""\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=""\n').replace(/\r\n/g, '\n').split('\n');
-    const setKey = (k, val, quoted) => {
-      const row = quoted ? `${k}="${val}"` : `${k}=${val}`;
-      const idx = lines.findIndex(l => l.startsWith(`${k}=`));
-      if (idx >= 0) lines[idx] = row; else lines.push(row);
-    };
-    setKey('RANDOMKEY', randKey, false);
-    setKey('SITE_PATH', sitePath, false);
-    setKey('APP_URL', appUrl, true);
-    setKey('DB_HOST', dbHost, false);
-    setKey('DB_PORT', dbPort, false);
-    setKey('DB_DATABASE', dbName, true);
+    const lines = [
+      `RANDOMKEY=${randKey}`, `SITE_PATH=${sitePath}`, `APP_URL="${appUrl}"`,
+      `DB_HOST=${dbHost}`, `DB_PORT=${dbPort}`, `DB_DATABASE=${dbName}`
+    ];
 
     document.querySelector('#scaffold-env-preview').textContent = lines.join('\n').trim();
     document.querySelector('#scaffold-domain-preview').textContent = previewUrl;
@@ -197,12 +188,6 @@
     document.querySelector('#scaffold-random-key').value = res.randomKey || '';
     document.querySelector('#scaffold-progress-box').hidden = true;
 
-    const srcPath = folderSel.value;
-    if (srcPath) {
-      const tpl = await window.api.scaffoldEnvTemplate(srcPath).catch(() => null);
-      envTemplate = tpl?.ok ? tpl.data : '';
-    }
-
     renderPresets();
     syncParentRows();
     syncSourceRows();
@@ -237,11 +222,6 @@
     document.querySelector('#scaffold-parent-mode')?.addEventListener('change', syncParentRows);
     document.querySelector('#scaffold-source-type')?.addEventListener('change', syncSourceRows);
     document.querySelector('#scaffold-db-mode')?.addEventListener('change', syncDbRows);
-    document.querySelector('#scaffold-source-folder')?.addEventListener('change', async event => {
-      const tpl = await window.api.scaffoldEnvTemplate(event.target.value).catch(() => null);
-      envTemplate = tpl?.ok ? tpl.data : '';
-      computePreview();
-    });
     document.querySelector('#scaffold-sql-select')?.addEventListener('change', event => {
       document.querySelector('#scaffold-sql-path').value = event.target.value;
     });
@@ -270,7 +250,7 @@
       computePreview();
     });
     document.querySelector('#scaffold-copy-env')?.addEventListener('click', () => {
-      navigator.clipboard?.writeText(document.querySelector('#scaffold-env-preview').textContent).then(() => snekbox.toast('Đã copy .env.', 'success'));
+      navigator.clipboard?.writeText(document.querySelector('#scaffold-env-preview').textContent).then(() => snekbox.toast('Đã sao chép các biến cấu hình.', 'success'));
     });
     document.querySelector('#scaffold-save-preset-btn')?.addEventListener('click', () => {
       snekbox.modal.promptText({
