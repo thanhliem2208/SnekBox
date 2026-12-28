@@ -59,11 +59,11 @@ try {
     $iconStream.Dispose()
   }
   $pngBytes = Get-IconFrame 512
-  foreach ($directory in @("assets", "mystack\apps\desktop\src-tauri\icons")) {
+  foreach ($directory in @("assets", "snekbox\apps\desktop\src-tauri\icons")) {
     [System.IO.File]::WriteAllBytes((Join-Path $projectRoot "$directory\icon.ico"), $iconBytes)
     [System.IO.File]::WriteAllBytes((Join-Path $projectRoot "$directory\icon.png"), $pngBytes)
   }
-  foreach ($directory in @("mystack\apps\desktop\ui\assets")) {
+  foreach ($directory in @("snekbox\apps\desktop\ui\assets")) {
     $destination = Join-Path $projectRoot $directory
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
     [System.IO.File]::WriteAllBytes((Join-Path $destination "brand.png"), $pngBytes)

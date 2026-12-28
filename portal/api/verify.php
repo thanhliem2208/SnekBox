@@ -14,7 +14,7 @@ if (!is_array($payload)) {
 }
 
 $key = strtoupper(trim((string)($payload['key'] ?? '')));
-if (!preg_match('/^MYSTACK-([A-Z0-9]{2,16})-([A-F0-9]{12})$/', $key, $matches)) {
+if (!preg_match('/^SNEKBOX-([A-Z0-9]{2,16})-([A-F0-9]{12})$/', $key, $matches)) {
     http_response_code(400);
     echo json_encode(['valid' => false, 'error' => 'Định dạng Key VIP không hợp lệ.']);
     exit;

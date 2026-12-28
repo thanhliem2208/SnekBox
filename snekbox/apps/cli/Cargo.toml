@@ -1,0 +1,19 @@
+[package]
+name = "snekbox-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "snekbox"
+path = "src/main.rs"
+
+[dependencies]
+snekbox-core.workspace = true
+snekbox-config.workspace = true
+snekbox-storage.workspace = true
+snekbox-services.workspace = true
+snekbox-database.workspace = true
+snekbox-backup.workspace = true
+snekbox-nasani.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

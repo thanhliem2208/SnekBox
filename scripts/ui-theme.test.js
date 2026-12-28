@@ -17,8 +17,8 @@ function createThemeContext() {
     },
     localStorage: { getItem: () => null }
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../mystack/apps/desktop/ui/components/store.js'), 'utf8'), context);
-  return { app: context.window.MyStack, attributes, toggle, media, listeners };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../snekbox/apps/desktop/ui/components/store.js'), 'utf8'), context);
+  return { app: context.window.SnekBox, attributes, toggle, media, listeners };
 }
 
 test('system theme follows OS changes while preserving the selected preference', () => {

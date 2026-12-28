@@ -1,6 +1,6 @@
 # DEVTOOL · Kế hoạch thiết kế lại Dashboard cho Rust + Tauri
 
-**Phạm vi duy nhất** — Dashboard của ứng dụng desktop mới trong [mystack/apps/desktop](../mystack/apps/desktop/). Giữ nguyên toàn bộ ứng dụng Electron cũ ở thư mục gốc, bao gồm `ui/`, `main.js`, `preload.js`, `core/`, `services/`, `package.json` và quy trình đóng gói cũ.
+**Phạm vi duy nhất** — Dashboard của ứng dụng desktop mới trong [snekbox/apps/desktop](../snekbox/apps/desktop/). Giữ nguyên toàn bộ ứng dụng Electron cũ ở thư mục gốc, bao gồm `ui/`, `main.js`, `preload.js`, `core/`, `services/`, `package.json` và quy trình đóng gói cũ.
 
 **Trạng thái** — Đã triển khai phần giao diện và kiểm thử logic tự động (82/82 test đạt). Chờ nghiệm thu trực quan trên trình duyệt (Chrome remote debugging chưa bật) và nghiệm thu nhị phân Windows Tauri/WebView2 (toolchain `rustup` cục bộ bị thiếu manifest). DEVTOOL là tên dùng trong bản thiết kế. Giữ nguyên tên gói, định danh và cấu hình phát hành SnekBox 2.0 của Tauri.
 
@@ -8,16 +8,16 @@
 
 ## 1. Điểm tích hợp trong ứng dụng mới
 
-[Cấu hình Tauri](../mystack/apps/desktop/src-tauri/tauri.conf.json) nạp trực tiếp thư mục `../ui`. Dashboard hiện dùng HTML, CSS và JavaScript thuần. Giao diện mới sẽ nằm trong cửa sổ Tauri hiện có, giữ sidebar, điều hướng, lựa chọn giao diện và các màn chức năng khác. Thiết kế tập trung vào chế độ tối, đồng thời kiểm tra để chế độ sáng vẫn đọc được.
+[Cấu hình Tauri](../snekbox/apps/desktop/src-tauri/tauri.conf.json) nạp trực tiếp thư mục `../ui`. Dashboard hiện dùng HTML, CSS và JavaScript thuần. Giao diện mới sẽ nằm trong cửa sổ Tauri hiện có, giữ sidebar, điều hướng, lựa chọn giao diện và các màn chức năng khác. Thiết kế tập trung vào chế độ tối, đồng thời kiểm tra để chế độ sáng vẫn đọc được.
 
 | Khu vực | Tệp tham chiếu trong ứng dụng mới | Hướng thiết kế |
 |---|---|---|
-| Khung Dashboard | [index.html](../mystack/apps/desktop/ui/index.html#L202), [dashboard.js](../mystack/apps/desktop/ui/modules/dashboard.js) | Mở rộng thanh dịch vụ thành thẻ hoặc danh sách. Đưa chỉ số từng tiến trình lên thẻ. Giữ lối vào dự án gần đây, cảnh báo và tác vụ |
-| Tìm kiếm và điều hướng | [app.js](../mystack/apps/desktop/ui/app.js), [store.js](../mystack/apps/desktop/ui/components/store.js) | Dùng lại bảng lệnh Ctrl+K và trạng thái chung. Tránh tạo thêm thanh tìm kiếm, nút toàn cục hoặc phím tắt trùng |
-| Dịch vụ và tài nguyên | [services.js](../mystack/apps/desktop/ui/modules/services.js), [telemetry.rs](../mystack/apps/desktop/src-tauri/src/ipc/telemetry.rs) | Dùng chung trạng thái với màn Dịch vụ. Đối chiếu PID, RAM, thời gian CPU và uptime |
-| Nhật ký | [logs.js](../mystack/apps/desktop/ui/modules/logs.js), [services.rs](../mystack/apps/desktop/src-tauri/src/ipc/services.rs) | Đọc phần cuối log theo dịch vụ. Cho phép mở màn Nhật ký đầy đủ để tra cứu thêm |
-| Giao tiếp với Rust | [tauri-api.js](../mystack/apps/desktop/ui/bridge/tauri-api.js) | Dùng các lệnh và sự kiện sẵn có qua `window.api`. Giữ nguyên hợp đồng IPC và quyền Tauri |
-| Kiểu dáng | [style.css](../mystack/apps/desktop/ui/style.css), [media.css](../mystack/apps/desktop/ui/media.css) | Giới hạn kiểu dáng trong Dashboard, tách responsive vào media.css và kiểm tra các thành phần dùng chung |
+| Khung Dashboard | [index.html](../snekbox/apps/desktop/ui/index.html#L202), [dashboard.js](../snekbox/apps/desktop/ui/modules/dashboard.js) | Mở rộng thanh dịch vụ thành thẻ hoặc danh sách. Đưa chỉ số từng tiến trình lên thẻ. Giữ lối vào dự án gần đây, cảnh báo và tác vụ |
+| Tìm kiếm và điều hướng | [app.js](../snekbox/apps/desktop/ui/app.js), [store.js](../snekbox/apps/desktop/ui/components/store.js) | Dùng lại bảng lệnh Ctrl+K và trạng thái chung. Tránh tạo thêm thanh tìm kiếm, nút toàn cục hoặc phím tắt trùng |
+| Dịch vụ và tài nguyên | [services.js](../snekbox/apps/desktop/ui/modules/services.js), [telemetry.rs](../snekbox/apps/desktop/src-tauri/src/ipc/telemetry.rs) | Dùng chung trạng thái với màn Dịch vụ. Đối chiếu PID, RAM, thời gian CPU và uptime |
+| Nhật ký | [logs.js](../snekbox/apps/desktop/ui/modules/logs.js), [services.rs](../snekbox/apps/desktop/src-tauri/src/ipc/services.rs) | Đọc phần cuối log theo dịch vụ. Cho phép mở màn Nhật ký đầy đủ để tra cứu thêm |
+| Giao tiếp với Rust | [tauri-api.js](../snekbox/apps/desktop/ui/bridge/tauri-api.js) | Dùng các lệnh và sự kiện sẵn có qua `window.api`. Giữ nguyên hợp đồng IPC và quyền Tauri |
+| Kiểu dáng | [style.css](../snekbox/apps/desktop/ui/style.css), [media.css](../snekbox/apps/desktop/ui/media.css) | Giới hạn kiểu dáng trong Dashboard, tách responsive vào media.css và kiểm tra các thành phần dùng chung |
 
 **Phương án frontend** — Để giữ bộ công cụ React, Tailwind CSS, Lucide và Framer Motion theo yêu cầu thiết kế, chỉ gắn React vào vùng nội dung Dashboard. Biên dịch tài nguyên cục bộ trong dự án Tauri, giới hạn CSS của Tailwind trong vùng này và tránh để JavaScript cũ cùng cập nhật một phần tử với React. Tận dụng bảng lệnh và lớp giao tiếp Rust hiện có. Không thêm phụ thuộc vào dự án Electron hay tạo bản HTML độc lập.
 
@@ -57,15 +57,15 @@ Lấy cửa sổ **1280 × 820** làm mốc. Chia màn hình theo chiều dọc,
 
 ## 4. Dữ liệu thực từ Rust và mẫu đối chiếu bố cục
 
-Bố cục sáu thẻ ở mục 2 minh họa một trường hợp sử dụng. Khi mở app, lấy danh sách từ `window.api.state()`, đối chiếu [khai báo dịch vụ](../mystack/resources/services/) và cấu hình đang dùng. Số lượng thẻ, phiên bản, cổng và tổng dịch vụ thay đổi theo máy. Không gán cố định 4/6 hoặc tạo tiến trình giả để lấp chỗ trống.
+Bố cục sáu thẻ ở mục 2 minh họa một trường hợp sử dụng. Khi mở app, lấy danh sách từ `window.api.state()`, đối chiếu [khai báo dịch vụ](../snekbox/resources/services/) và cấu hình đang dùng. Số lượng thẻ, phiên bản, cổng và tổng dịch vụ thay đổi theo máy. Không gán cố định 4/6 hoặc tạo tiến trình giả để lấp chỗ trống.
 
 | Thẻ minh họa | Cách hiển thị trong Tauri |
 |---|---|
-| Nginx | Lấy cổng theo cấu hình thực tế. [Khai báo hiện tại](../mystack/resources/services/nginx.json) dùng 8088 |
-| PHP 8.3 | [PHP 8.3](../mystack/resources/services/php83.json) là runtime. Hiển thị phiên bản và trạng thái cài đặt. Chỉ hiện cổng, log và nút điều khiển nếu có tiến trình riêng được Rust quản lý |
+| Nginx | Lấy cổng theo cấu hình thực tế. [Khai báo hiện tại](../snekbox/resources/services/nginx.json) dùng 8088 |
+| PHP 8.3 | [PHP 8.3](../snekbox/resources/services/php83.json) là runtime. Hiển thị phiên bản và trạng thái cài đặt. Chỉ hiện cổng, log và nút điều khiển nếu có tiến trình riêng được Rust quản lý |
 | MySQL 8.0 | Theo máy chủ đã chọn trong Cài đặt, có thể là MySQL hoặc MariaDB. Hiển thị đúng tên, phiên bản và cổng |
 | Redis | Dùng cổng cấu hình, mặc định 6379. Cho sao chép địa chỉ và điều khiển khi đã cài |
-| Node.js · Vite | [Node.js](../mystack/resources/services/nodejs.json) là runtime. Chỉ hiển thị Vite và cổng dự án nếu có dữ liệu tiến trình tương ứng |
+| Node.js · Vite | [Node.js](../snekbox/resources/services/nodejs.json) là runtime. Chỉ hiển thị Vite và cổng dự án nếu có dữ liệu tiến trình tương ứng |
 | Mailpit | Phân biệt cổng web 8025 với cổng SMTP. Chỉ mở trình duyệt cho địa chỉ web đang hoạt động |
 
 - **Đếm dịch vụ** — Phân biệt dịch vụ có thể chạy, runtime và mục chưa cài. Đếm theo nhóm dịch vụ đã cài thuộc phạm vi chạy của Rust, gồm máy chủ database đã chọn. Vẫn hiển thị tiến trình khác đang hoạt động để người dùng biết phạm vi khi dừng tất cả.
@@ -108,7 +108,7 @@ Bố cục sáu thẻ ở mục 2 minh họa một trường hợp sử dụng. 
 
 ## 7. Checklist triển khai và nghiệm thu sau khi chốt thiết kế
 
-- [x] **Khoanh vùng** — Chỉ triển khai trong `mystack/apps/desktop/` (và `scripts/preview-ui.js` thêm MIME `.woff2`). Không sửa mã nguồn Electron cũ (`ui/`, `main.js`, `preload.js`, `core/`, `services/`).
+- [x] **Khoanh vùng** — Chỉ triển khai trong `snekbox/apps/desktop/` (và `scripts/preview-ui.js` thêm MIME `.woff2`). Không sửa mã nguồn Electron cũ (`ui/`, `main.js`, `preload.js`, `core/`, `services/`).
 - [x] **Bố cục** — Dựng Dashboard trong cửa sổ Tauri với React portal cho cụm trái (`DEVTOOL`, bộ đếm `running/total`) và một nút toàn cục duy nhất (`Chạy tất cả` / `Dừng tất cả`) ở bên phải cạnh `Tìm nhanh · Ctrl K`.
 - [x] **Dữ liệu** — Đã tách và kiểm thử `helpers.js` (8/8 test): phân biệt dịch vụ chạy được, runtime (`PHP`, `Node.js`), chưa cài, DB theo `databaseServer` (và tiến trình ngoài phạm vi đang chạy), cổng chính/phụ (`Mailpit SMTP :1025`), khóa cấu hình Rust (`httpd.conf`, `my.ini`, `php.ini`), tính CPU delta theo PID và hiển thị lỗi IPC kèm nút `Thử lại`.
 - [ ] **Tương tác** — Đã triển khai đầy đủ khóa bận, đồng bộ `state()` sau cả thành công/thất bại, menu `⋯` (Xem log, Mở màn Nhật ký, Sửa cấu hình, Mở trình duyệt, Thông tin phiên bản, Quản lý dịch vụ, `Esc` trả focus), sao chép cổng kèm fallback modal, chuyển Thẻ/Danh sách và lọc trạng thái. Chưa kiểm thử trực tiếp trên workspace dịch vụ thật.

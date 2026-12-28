@@ -31,17 +31,17 @@ Các tỷ lệ dưới đây tính từ màu CSS trình duyệt áp dụng, có 
 
 | Điểm kiểm tra | Phát hiện | Cách xử lý |
 |---|---|---|
-| [Biến màu](../mystack/apps/desktop/ui/style.css#L38) và [bản ghi đè sáng](../mystack/apps/desktop/ui/style.css#L2384) | Một số thẻ đổi được nền, các thành phần con vẫn dùng giá trị màu trực tiếp. | Gán màu theo vai trò ngay trong từng thành phần. Gom giá trị sáng và tối về đầu stylesheet. |
-| [Thanh trên cùng](../mystack/apps/desktop/ui/style.css#L375), [tiêu đề, nút và ô nhập](../mystack/apps/desktop/ui/style.css#L555) | Nền tối cố định kết hợp chữ đổi theo theme. Tiêu đề luôn dùng dải trắng và chữ trong suốt. | Chuyển nền và chữ cùng nhau. Dùng màu chữ đặc cho tiêu đề sáng, giữ hiệu ứng tối nếu vẫn rõ. |
-| [Thông báo](../mystack/apps/desktop/ui/style.css#L482), [trạng thái](../mystack/apps/desktop/ui/style.css#L1109), [Tạo nhanh](../mystack/apps/desktop/ui/style.css#L1672) | Màu chấm trạng thái, nền nhạt và chữ bị dùng lẫn mục đích. | Tách màu chữ, nền và biểu tượng theo từng trạng thái. Không dùng `--accent-soft` cho chữ. |
-| [Hộp thoại](../mystack/apps/desktop/ui/style.css#L1467), [trợ lý](../mystack/apps/desktop/ui/style.css#L2080), [Terminal](../mystack/apps/desktop/ui/style.css#L5047) | Một số lớp phủ và vùng mã có nền đen riêng nhưng lại kế thừa chữ của theme sáng. | Hộp thoại theo theme. Chỉ vùng hiển thị mã dùng bộ màu riêng có đủ nền, chữ, dấu nhắc và vùng chọn. |
-| [Thiết lập theme](../mystack/apps/desktop/ui/components/store.js#L154), [nút đổi nhanh](../mystack/apps/desktop/ui/app.js#L223), [Cài đặt](../mystack/apps/desktop/ui/modules/settings.js#L78) | Chế độ hệ thống được đọc khi áp dụng theme. Nút đổi nhanh và ô chọn trong trang Cài đặt có đường cập nhật riêng. | Đồng bộ lựa chọn đã lưu, màu thực tế và giá trị trên form. Nghe thay đổi của hệ điều hành khi chọn “Theo hệ thống”. |
+| [Biến màu](../snekbox/apps/desktop/ui/style.css#L38) và [bản ghi đè sáng](../snekbox/apps/desktop/ui/style.css#L2384) | Một số thẻ đổi được nền, các thành phần con vẫn dùng giá trị màu trực tiếp. | Gán màu theo vai trò ngay trong từng thành phần. Gom giá trị sáng và tối về đầu stylesheet. |
+| [Thanh trên cùng](../snekbox/apps/desktop/ui/style.css#L375), [tiêu đề, nút và ô nhập](../snekbox/apps/desktop/ui/style.css#L555) | Nền tối cố định kết hợp chữ đổi theo theme. Tiêu đề luôn dùng dải trắng và chữ trong suốt. | Chuyển nền và chữ cùng nhau. Dùng màu chữ đặc cho tiêu đề sáng, giữ hiệu ứng tối nếu vẫn rõ. |
+| [Thông báo](../snekbox/apps/desktop/ui/style.css#L482), [trạng thái](../snekbox/apps/desktop/ui/style.css#L1109), [Tạo nhanh](../snekbox/apps/desktop/ui/style.css#L1672) | Màu chấm trạng thái, nền nhạt và chữ bị dùng lẫn mục đích. | Tách màu chữ, nền và biểu tượng theo từng trạng thái. Không dùng `--accent-soft` cho chữ. |
+| [Hộp thoại](../snekbox/apps/desktop/ui/style.css#L1467), [trợ lý](../snekbox/apps/desktop/ui/style.css#L2080), [Terminal](../snekbox/apps/desktop/ui/style.css#L5047) | Một số lớp phủ và vùng mã có nền đen riêng nhưng lại kế thừa chữ của theme sáng. | Hộp thoại theo theme. Chỉ vùng hiển thị mã dùng bộ màu riêng có đủ nền, chữ, dấu nhắc và vùng chọn. |
+| [Thiết lập theme](../snekbox/apps/desktop/ui/components/store.js#L154), [nút đổi nhanh](../snekbox/apps/desktop/ui/app.js#L223), [Cài đặt](../snekbox/apps/desktop/ui/modules/settings.js#L78) | Chế độ hệ thống được đọc khi áp dụng theme. Nút đổi nhanh và ô chọn trong trang Cài đặt có đường cập nhật riêng. | Đồng bộ lựa chọn đã lưu, màu thực tế và giá trị trên form. Nghe thay đổi của hệ điều hành khi chọn “Theo hệ thống”. |
 
 ### Lỗi bố cục và trạng thái đi kèm
 
-- **Dự án** hiển thị vừa đủ bốn dòng mẫu nhưng vẫn báo “Không có dự án phù hợp” và “Đã chọn 0 dự án”. Kiểm tra [logic lọc](../mystack/apps/desktop/ui/modules/projects.js#L103) cùng `.bk-empty` và `.bulk-bar` đang đặt `display: flex`.
-- **Tạo nhanh** đang ở bước 1 nhưng vẫn hiện các bước sau. Dashboard hiện cả “Dọn” và “Xóa” trong tab Cảnh báo. Đối chiếu [logic chuyển bước](../mystack/apps/desktop/ui/modules/scaffold.js#L21) và [logic đổi tab](../mystack/apps/desktop/ui/modules/dashboard.js#L47) với CSS của `.scaffold-section` và `.button`. Bảo đảm thuộc tính `hidden` có hiệu lực trên các thành phần này, kể cả khi đổi breakpoint.
-- **Trên điện thoại**, menu chiếm khoảng 294 px đầu màn hình 390 × 844. Nhãn preview che một phần thương hiệu, nút trợ lý đè lên vùng chỉ số và [nhóm nút phía phải](../mystack/apps/desktop/ui/media.css#L100) bị ẩn cùng nút đổi theme.
+- **Dự án** hiển thị vừa đủ bốn dòng mẫu nhưng vẫn báo “Không có dự án phù hợp” và “Đã chọn 0 dự án”. Kiểm tra [logic lọc](../snekbox/apps/desktop/ui/modules/projects.js#L103) cùng `.bk-empty` và `.bulk-bar` đang đặt `display: flex`.
+- **Tạo nhanh** đang ở bước 1 nhưng vẫn hiện các bước sau. Dashboard hiện cả “Dọn” và “Xóa” trong tab Cảnh báo. Đối chiếu [logic chuyển bước](../snekbox/apps/desktop/ui/modules/scaffold.js#L21) và [logic đổi tab](../snekbox/apps/desktop/ui/modules/dashboard.js#L47) với CSS của `.scaffold-section` và `.button`. Bảo đảm thuộc tính `hidden` có hiệu lực trên các thành phần này, kể cả khi đổi breakpoint.
+- **Trên điện thoại**, menu chiếm khoảng 294 px đầu màn hình 390 × 844. Nhãn preview che một phần thương hiệu, nút trợ lý đè lên vùng chỉ số và [nhóm nút phía phải](../snekbox/apps/desktop/ui/media.css#L100) bị ẩn cùng nút đổi theme.
 
 ## 2. Hướng thiết kế đề xuất
 
@@ -103,7 +103,7 @@ Các cặp đề xuất dưới đây dùng màu đặc, theo thứ tự **chữ
 
 ### Cửa sổ nhỏ và web preview
 
-- Lấy 1280 × 820 làm kích thước thiết kế chính, 960 × 640 làm mốc nhỏ nhất của ứng dụng theo [cấu hình Tauri](../mystack/apps/desktop/src-tauri/tauri.conf.json#L14). Kiểm tra thêm 1440 × 900 và mức thu phóng 125%, 150%.
+- Lấy 1280 × 820 làm kích thước thiết kế chính, 960 × 640 làm mốc nhỏ nhất của ứng dụng theo [cấu hình Tauri](../snekbox/apps/desktop/src-tauri/tauri.conf.json#L14). Kiểm tra thêm 1440 × 900 và mức thu phóng 125%, 150%.
 - Tại 1199 px giảm khoảng trống ngoài và cho bộ lọc xuống dòng. Tại 991 px thu gọn điều hướng, chia nhóm số liệu thành hai cột và xếp các khối chính theo chiều dọc khi cần. Đối chiếu các mốc 1120 và 960 px hiện có trước khi gộp quy tắc.
 - Tại 768 px cho phép cuộn trong vùng bảng, giữ tên và thao tác chính. Cột phụ bị ẩn phải đọc được trong chi tiết. Tại 575 px dùng menu đóng/mở, giữ tìm kiếm và đổi theme trên thanh gọn. Kiểm tra cả hai phía của mốc 640 px hiện tại.
 - Ở 390 × 844, nhãn preview nằm trong luồng trang và không che logo. Nút AI không che hàng cuối, vùng nhập hay nút xác nhận. Chỉ bảng và vùng mã cần thiết mới được cuộn ngang.
@@ -120,13 +120,13 @@ Các cặp đề xuất dưới đây dùng màu đặc, theo thứ tự **chữ
 
 ### Vị trí thay đổi trong dự án
 
-Các đường dẫn dưới đây tính từ `mystack/apps/desktop/ui/`.
+Các đường dẫn dưới đây tính từ `snekbox/apps/desktop/ui/`.
 
-- [style.css](../mystack/apps/desktop/ui/style.css) chứa bảng màu và kiểu desktop. Tái sử dụng class có sẵn, gắn class cho từng phần tử mới, tránh selector thẻ trần. Không đặt kích thước cố định cho khối nội dung.
-- [media.css](../mystack/apps/desktop/ui/media.css) tập trung quy tắc responsive. Khi xử lý Lưu trữ v2, đưa breakpoint còn nằm trong [v2-storage-migration.css](../mystack/apps/desktop/ui/bridge/v2-storage-migration.css#L185) về đây và kiểm tra thứ tự nạp stylesheet.
-- [index.html](../mystack/apps/desktop/ui/index.html) và [các module](../mystack/apps/desktop/ui/modules/) cùng tạo giao diện. Rà cả thành phần sinh bằng JavaScript, giữ liên kết sự kiện, ID, thuộc tính dữ liệu và nhãn trợ năng khi đổi bố cục.
-- [store.js](../mystack/apps/desktop/ui/components/store.js), [app.js](../mystack/apps/desktop/ui/app.js) và [settings.js](../mystack/apps/desktop/ui/modules/settings.js) đồng bộ theme. Giữ riêng lựa chọn `system` với giá trị sáng hoặc tối đang hiển thị.
-- [preview-api.js](../mystack/apps/desktop/ui/bridge/preview-api.js) chỉ cần bổ sung tình huống mẫu nếu thiếu khi kiểm thử. Dùng [quy trình preview](UI-PREVIEW.md) để duyệt mà không cần cài Rust trên máy người dùng.
+- [style.css](../snekbox/apps/desktop/ui/style.css) chứa bảng màu và kiểu desktop. Tái sử dụng class có sẵn, gắn class cho từng phần tử mới, tránh selector thẻ trần. Không đặt kích thước cố định cho khối nội dung.
+- [media.css](../snekbox/apps/desktop/ui/media.css) tập trung quy tắc responsive. Khi xử lý Lưu trữ v2, đưa breakpoint còn nằm trong [v2-storage-migration.css](../snekbox/apps/desktop/ui/bridge/v2-storage-migration.css#L185) về đây và kiểm tra thứ tự nạp stylesheet.
+- [index.html](../snekbox/apps/desktop/ui/index.html) và [các module](../snekbox/apps/desktop/ui/modules/) cùng tạo giao diện. Rà cả thành phần sinh bằng JavaScript, giữ liên kết sự kiện, ID, thuộc tính dữ liệu và nhãn trợ năng khi đổi bố cục.
+- [store.js](../snekbox/apps/desktop/ui/components/store.js), [app.js](../snekbox/apps/desktop/ui/app.js) và [settings.js](../snekbox/apps/desktop/ui/modules/settings.js) đồng bộ theme. Giữ riêng lựa chọn `system` với giá trị sáng hoặc tối đang hiển thị.
+- [preview-api.js](../snekbox/apps/desktop/ui/bridge/preview-api.js) chỉ cần bổ sung tình huống mẫu nếu thiếu khi kiểm thử. Dùng [quy trình preview](UI-PREVIEW.md) để duyệt mà không cần cài Rust trên máy người dùng.
 
 ## 5. Tiêu chí nghiệm thu
 

@@ -4,8 +4,8 @@ Ngày đối chiếu: 28/12/2026.
 
 ## Tổng quan
 
-- **Hợp đồng IPC (`preload.js` vs `mystack/apps/desktop/ui/bridge/tauri-api.js` vs `generate_handler!`):** Đủ **100%** tên lệnh (144 lệnh cũ + 9 lệnh v2 Storage/Migration mới). Không thiếu lệnh IPC nào.
-- **Tài nguyên (`services/*.json`, `templates/*`):** Khớp **100%** giữa bản gốc và `mystack/resources/`.
+- **Hợp đồng IPC (`preload.js` vs `snekbox/apps/desktop/ui/bridge/tauri-api.js` vs `generate_handler!`):** Đủ **100%** tên lệnh (144 lệnh cũ + 9 lệnh v2 Storage/Migration mới). Không thiếu lệnh IPC nào.
+- **Tài nguyên (`services/*.json`, `templates/*`):** Khớp **100%** giữa bản gốc và `snekbox/resources/`.
 - **Khoảng cách thực tế:** Nhiều module Rust đã có bộ khung nhưng còn **lệch cấu trúc payload JSON** với UI, **bỏ qua tham số**, hoặc **rút gọn logic xử lý** so với Electron cũ.
 
 ## Phân chia 5 giai đoạn hoàn thiện
@@ -15,8 +15,8 @@ Ngày đối chiếu: 28/12/2026.
   - `config_path_map()` thiếu khóa `'hosts'`.
   - `open_site` đang mở URL trình duyệt thay vì mở thư mục Explorer.
   - `open_editor` thiếu `'antigravity'`.
-  - `open_terminal` gọi `cmd.exe` trần thay vì `mystack_terminal::open_external_terminal` (thiếu `PATH` PHP/Composer/Node/DB và `PHPRC`).
-  - `prepare_terminal` thiếu shim `composer.cmd`/`composer.ps1`, thiếu `bin/` MySQL/MariaDB và các biến `MYSTACK_*`.
+  - `open_terminal` gọi `cmd.exe` trần thay vì `snekbox_terminal::open_external_terminal` (thiếu `PATH` PHP/Composer/Node/DB và `PHPRC`).
+  - `prepare_terminal` thiếu shim `composer.cmd`/`composer.ps1`, thiếu `bin/` MySQL/MariaDB và các biến `SNEKBOX_*`.
   - `create_site` bỏ qua chế độ `existingPath`, `zipPath`, `parentPath`, không đăng ký site và không sinh lại certs/vhosts.
   - `set_site`/`remove_site` chưa kiểm tra PHP binary, chưa rollback khi lỗi vhosts, chưa tự restart/start Apache.
   - `sync_hosts` chưa sinh lại certs/vhosts trước khi đồng bộ.
@@ -64,6 +64,6 @@ Ngày đối chiếu: 28/12/2026.
 - Thực thi thật `check_remote_database` và `sync_database_to_host` (`direct_mysql` / PHP bridge có token `POST` + `hash_equals` + xóa file tạm `@unlink`).
 
 ### Giai đoạn 5 — AI Assistant, Profile & Desktop Shell
-- `mystack-assistant` + `ipc/devtools.rs`: bổ sung 19 tool còn thiếu (đủ 39 tool), Remote LLM function calling / multi-step loop, truyền `history`, `redactSecrets`, hỗ trợ Ollama/LM Studio localhost không API key, đủ 13 slash command UI + bỏ dấu tiếng Việt + ghép lệnh nhiều bước, sửa shape `hasApiKey`/`apiKeyPreview`/`latencyMs` và `uiAction`.
+- `snekbox-assistant` + `ipc/devtools.rs`: bổ sung 19 tool còn thiếu (đủ 39 tool), Remote LLM function calling / multi-step loop, truyền `history`, `redactSecrets`, hỗ trợ Ollama/LM Studio localhost không API key, đủ 13 slash command UI + bỏ dấu tiếng Việt + ghép lệnh nhiều bước, sửa shape `hasApiKey`/`apiKeyPreview`/`latencyMs` và `uiAction`.
 - `profile`: khôi phục cả `sites` và custom service manifests (`approved` theo ID manifest), validate sâu khi import.
 - Desktop Shell: `autoRestartServices` + thông báo/activity khi crash, `launchAtLogin` OS startup, kiểm tra `busy || jobQueue.hasRunning()` khi đóng/thoát, `ensure_apache_deps` & hiện notice khi autostart lỗi, đọc version từ package thay vì hardcode `"2.0.0"`.

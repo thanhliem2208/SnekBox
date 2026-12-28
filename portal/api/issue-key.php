@@ -23,7 +23,7 @@ if (strlen($prefix) >= 2) {
 }
 
 $sig = strtoupper(substr(hash_hmac('sha256', $id, $secret), 0, 12));
-$key = "MYSTACK-{$id}-{$sig}";
+$key = "SNEKBOX-{$id}-{$sig}";
 
 $dataDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data';
 if (!is_dir($dataDir)) {

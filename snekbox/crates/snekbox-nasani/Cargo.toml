@@ -1,0 +1,17 @@
+[package]
+name = "snekbox-nasani"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snekbox-core.workspace = true
+snekbox-storage.workspace = true
+snekbox-database.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+regex.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

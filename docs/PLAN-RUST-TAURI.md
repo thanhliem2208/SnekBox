@@ -1,6 +1,6 @@
-# MyStack · Kế hoạch chuyển từ Electron sang Rust và Tauri
+# SnekBox · Kế hoạch chuyển từ Electron sang Rust và Tauri
 
-**Trạng thái** — Đề xuất, chưa triển khai. Nền tảng mục tiêu là Windows x64 portable. Kế hoạch này bổ sung cho [các giai đoạn 14–16](PLAN-NANG-CAP-MYSTACK.md).
+**Trạng thái** — Đề xuất, chưa triển khai. Nền tảng mục tiêu là Windows x64 portable. Kế hoạch này bổ sung cho [các giai đoạn 14–16](PLAN-NANG-CAP-SNEKBOX.md).
 
 **Quyết định đầu tiên** — Làm bản thử nghiệm nhỏ với Dashboard và khay hệ thống. Chỉ chuyển toàn bộ backend khi số đo trên cùng máy cho thấy lợi ích đủ lớn. Giữ bản Electron hoạt động trong suốt quá trình.
 
@@ -8,7 +8,7 @@
 
 ## 1. Mục tiêu và tiêu chí quyết định
 
-Ưu tiên giảm RAM khi MyStack chạy nền cả ngày, sau đó là thời gian mở Dashboard và độ phản hồi khi quản lý dịch vụ. Giữ giao diện HTML, CSS, JavaScript hiện có và cách sử dụng bản portable.
+Ưu tiên giảm RAM khi SnekBox chạy nền cả ngày, sau đó là thời gian mở Dashboard và độ phản hồi khi quản lý dịch vụ. Giữ giao diện HTML, CSS, JavaScript hiện có và cách sử dụng bản portable.
 
 Các ngưỡng sau là đề xuất nghiệm thu. Chưa có kết quả đo thực tế.
 
@@ -33,7 +33,7 @@ Trong `main.js`, tùy chọn `startMinimized` đã cho phép khởi động khô
 - [ ] Dùng Performance Monitor hoặc PowerShell lấy mẫu mỗi giây. Cộng bộ nhớ riêng đang nằm trong RAM (`Working Set - Private`) của nhóm tiến trình ứng dụng, gồm cả renderer, GPU và WebView2 thuộc phiên đó. Theo dõi thêm `Private Bytes` để phát hiện tăng bộ nhớ qua thời gian.
 - [ ] Ghi riêng Apache, PHP, MySQL hoặc MariaDB và các công cụ con. Báo cáo cả tổng ứng dụng cộng dịch vụ. Đối chiếu PID, thời điểm tạo và cây tiến trình để tránh tính nhầm WebView2 của ứng dụng khác.
 - [ ] Mỗi kịch bản chạy 5 lần, xen kẽ hai bản. Sau 60 giây ổn định, lấy trung vị RAM trong 60 giây tiếp theo. Ghi đỉnh RAM khi sao lưu. Đo thời gian từ lúc khởi chạy hoặc nhấp khay tới khi Dashboard có dữ liệu và nhận thao tác.
-- [ ] Lưu số đo thô theo từng lần chạy và tổng hợp vào `docs/BENCHMARK-MYSTACK.md`. Dùng công thức giảm RAM = (bản cũ − bản mới) / bản cũ × 100%.
+- [ ] Lưu số đo thô theo từng lần chạy và tổng hợp vào `docs/BENCHMARK-SNEKBOX.md`. Dùng công thức giảm RAM = (bản cũ − bản mới) / bản cũ × 100%.
 
 | Kịch bản | Electron | Rust + Tauri | Chênh lệch |
 |---|---:|---:|---:|
@@ -47,13 +47,13 @@ Trong `main.js`, tùy chọn `startMinimized` đã cho phép khởi động khô
 
 ## 3. Cấu trúc portable v2 với 8 thư mục chính
 
-**Khi cập nhật MyStack, chỉ thay `MyStack.exe` và `core/`.** File `mystack.json` cùng bảy thư mục còn lại thuộc workspace của người dùng. Khi cần nâng cấp định dạng dữ liệu, chạy trình chuyển đổi riêng có sao lưu và kiểm tra kết quả.
+**Khi cập nhật SnekBox, chỉ thay `SnekBox.exe` và `core/`.** File `snekbox.json` cùng bảy thư mục còn lại thuộc workspace của người dùng. Khi cần nâng cấp định dạng dữ liệu, chạy trình chuyển đổi riêng có sao lưu và kiểm tra kết quả.
 
 | Thư mục | Dùng để làm gì? | Chính sách sao lưu |
 |---|---|---|
 | `core/` | Tài nguyên phát hành, manifest, mẫu và tập lệnh chuyển đổi nội bộ | Giữ bộ phát hành đúng phiên bản để cài lại |
 | `bin/` | Binary của dịch vụ, runtime và công cụ | Lưu danh sách phiên bản, giữ gói không tải lại được |
-| `config/` | Thiết lập app, từng site, dịch vụ, hồ sơ và tùy chỉnh | Sao lưu cùng `mystack.json` |
+| `config/` | Thiết lập app, từng site, dịch vụ, hồ sơ và tùy chỉnh | Sao lưu cùng `snekbox.json` |
 | `data/` | MySQL, MariaDB, Redis, Mailpit, SQLite nội bộ, SSL và bí mật | Sao lưu theo từng engine, bảo vệ riêng khóa và bí mật |
 | `www/` | Source website, .env, Git, upload | Sao lưu cả site liên kết ngoài root |
 | `backups/` | Bản phục hồi dự án, DB, deploy, cấu hình và chuyển đổi | Có bản sao trên ổ độc lập |
@@ -64,7 +64,7 @@ Trong `main.js`, tùy chọn `startMinimized` đã cho phép khởi động khô
 
 ### 3.1. Những điểm cần xử lý từ bản hiện tại
 
-Mốc khảo sát mã nguồn `0464a24`, MyStack 1.0.0. Các đường dẫn hiện tại bên dưới lấy từ mã nguồn, không suy luận dữ liệu thực tế của máy người dùng.
+Mốc khảo sát mã nguồn `0464a24`, SnekBox 1.0.0. Các đường dẫn hiện tại bên dưới lấy từ mã nguồn, không suy luận dữ liệu thực tế của máy người dùng.
 
 - [core/paths.js](../core/paths.js) tách root và bundledRoot nhưng nhiều module vẫn tự ghép đường dẫn dưới `data/`. [main.js](../main.js) vừa khởi tạo, đổi cấu trúc bin cũ, vừa chuẩn bị PHP, đăng ký IPC và quản lý cửa sổ. Bộ đọc v1 của Rust phải chạy độc lập, không gọi quy trình startup có tác dụng ghi này.
 - [core/manager.js](../core/manager.js) dùng `data/<id>/.initialized`. Cả manifest, tham số init, file INI và lệnh stop phải cùng chọn một instance. Đổi một mình `paths.data` có thể làm app nhìn nhầm DB trống.
@@ -95,19 +95,19 @@ devtool/
 │   │       └── {bridge,components,modules,assets}/
 │   └── cli/
 ├── crates/
-│   ├── mystack-core/
-│   ├── mystack-config/
-│   ├── mystack-storage/
-│   ├── mystack-services/
-│   ├── mystack-projects/
-│   ├── mystack-database/
-│   ├── mystack-php/
-│   ├── mystack-backup/
-│   ├── mystack-deploy/
-│   ├── mystack-terminal/
-│   ├── mystack-git/
-│   ├── mystack-nasani/
-│   └── mystack-assistant/
+│   ├── snekbox-core/
+│   ├── snekbox-config/
+│   ├── snekbox-storage/
+│   ├── snekbox-services/
+│   ├── snekbox-projects/
+│   ├── snekbox-database/
+│   ├── snekbox-php/
+│   ├── snekbox-backup/
+│   ├── snekbox-deploy/
+│   ├── snekbox-terminal/
+│   ├── snekbox-git/
+│   ├── snekbox-nasani/
+│   └── snekbox-assistant/
 ├── resources/{services,templates,migrations,assets}/
 ├── tests/{contracts,fixtures,scenarios}/
 ├── scripts/
@@ -115,19 +115,19 @@ devtool/
 └── docs/
 ```
 
-- **Giai đoạn đầu** — Khởi tạo Cargo Workspace ở gốc repo với desktop, `mystack-core`, `mystack-config` và `mystack-storage`. Các nghiệp vụ khác bắt đầu dưới dạng module. Chỉ tách crate khi đã có giao diện ổn định và kiểm thử riêng. Mỗi crate có `Cargo.toml`, `src/` và test tương ứng.
-- **Lõi Rust** — `mystack-core` định nghĩa kiểu nghiệp vụ, quyền thao tác, trạng thái job và giao diện truy cập tiến trình, đồng hồ, hệ thống file. `mystack-config` kiểm tra cấu hình. `mystack-storage` phân giải đường dẫn, khóa, đọc ghi JSON, SQLite, chuyển đổi và dọn file. Các crate nghiệp vụ dùng giao diện chung, không phụ thuộc cửa sổ Tauri. Adapter Windows, mạng và kho thông tin đăng nhập đặt sau các giao diện này.
-- **Desktop** — `main.rs` khởi động, `lib.rs` ghép thành phần, `desktop/` quản lý khay và cửa sổ, `ipc/` kiểm tra nguồn gọi, chuẩn hóa dữ liệu và sự kiện. Ví dụ `window.api.start('apache') → ipc → mystack-services → bộ chạy tiến trình → status → UI`. Không cho UI truyền lệnh shell tùy ý để điều khiển dịch vụ.
-- **CLI sau khi ổn định desktop** — `apps/cli` dùng lại nghiệp vụ cho `mystack doctor`, `mystack start`, `mystack php use 8.3`, `mystack site create shop` và `mystack db backup shop_dev`. Khi desktop đang quản lý workspace, CLI gửi yêu cầu qua kênh cục bộ được xác thực hoặc báo bận. Không mở thêm bộ lập lịch hoặc bỏ qua khóa. CLI là gói tùy chọn sau G6.
+- **Giai đoạn đầu** — Khởi tạo Cargo Workspace ở gốc repo với desktop, `snekbox-core`, `snekbox-config` và `snekbox-storage`. Các nghiệp vụ khác bắt đầu dưới dạng module. Chỉ tách crate khi đã có giao diện ổn định và kiểm thử riêng. Mỗi crate có `Cargo.toml`, `src/` và test tương ứng.
+- **Lõi Rust** — `snekbox-core` định nghĩa kiểu nghiệp vụ, quyền thao tác, trạng thái job và giao diện truy cập tiến trình, đồng hồ, hệ thống file. `snekbox-config` kiểm tra cấu hình. `snekbox-storage` phân giải đường dẫn, khóa, đọc ghi JSON, SQLite, chuyển đổi và dọn file. Các crate nghiệp vụ dùng giao diện chung, không phụ thuộc cửa sổ Tauri. Adapter Windows, mạng và kho thông tin đăng nhập đặt sau các giao diện này.
+- **Desktop** — `main.rs` khởi động, `lib.rs` ghép thành phần, `desktop/` quản lý khay và cửa sổ, `ipc/` kiểm tra nguồn gọi, chuẩn hóa dữ liệu và sự kiện. Ví dụ `window.api.start('apache') → ipc → snekbox-services → bộ chạy tiến trình → status → UI`. Không cho UI truyền lệnh shell tùy ý để điều khiển dịch vụ.
+- **CLI sau khi ổn định desktop** — `apps/cli` dùng lại nghiệp vụ cho `snekbox doctor`, `snekbox start`, `snekbox php use 8.3`, `snekbox site create shop` và `snekbox db backup shop_dev`. Khi desktop đang quản lý workspace, CLI gửi yêu cầu qua kênh cục bộ được xác thực hoặc báo bận. Không mở thêm bộ lập lịch hoặc bỏ qua khóa. CLI là gói tùy chọn sau G6.
 - **Chuyển tiếp** — Giữ `main.js`, `preload.js`, `core/` JavaScript, `ui/` và `assets/` hiện tại khi còn chạy Electron. G1 dùng chung UI qua bước build. Chỉ chuyển nguồn sang vị trí đích khi đã đổi đường dẫn cho cả hai quy trình build. Không duy trì hai bản UI hoặc manifest chỉnh tay.
-- **Đóng gói** — Lõi Rust biên dịch vào `MyStack.exe`. `core/` trên máy người dùng lấy từ `resources/` của repo. Không chép `core/` JavaScript cũ, `portal/`, công cụ cấp khóa, fixture, dữ liệu dev hay thư mục build vào gói. Gắn tag Electron cuối trước khi gỡ backend cũ.
+- **Đóng gói** — Lõi Rust biên dịch vào `SnekBox.exe`. `core/` trên máy người dùng lấy từ `resources/` của repo. Không chép `core/` JavaScript cũ, `portal/`, công cụ cấp khóa, fixture, dữ liệu dev hay thư mục build vào gói. Gắn tag Electron cuối trước khi gỡ backend cũ.
 
 ### 3.3. Cây thư mục trên máy người dùng
 
 ```text
-D:\MyStack\
-├── MyStack.exe
-├── mystack.json
+D:\SnekBox\
+├── SnekBox.exe
+├── snekbox.json
 ├── core/
 │   ├── resources/
 │   ├── templates/
@@ -159,7 +159,7 @@ D:\MyStack\
 │   └── profiles/{deploy-profiles.json,ai-config.json}
 ├── data/
 │   ├── app/
-│   │   ├── mystack.db
+│   │   ├── snekbox.db
 │   │   ├── migrations/
 │   │   ├── deploy/{manifests,baselines}/
 │   │   └── ui/
@@ -200,7 +200,7 @@ Dấu ngoặc nhọn biểu thị các mục ngang cấp. Chỉ tạo vùng cầ
 ### 3.4. Quy tắc phân giải đường dẫn
 
 1. `ResourceRoot` tìm tài nguyên theo bản đóng gói. `WorkspaceRoot` mặc định là thư mục chứa exe portable thực sự, độc lập với thư mục làm việc hiện tại. Chế độ dev chỉ dùng sandbox chỉ định rõ, không tự lấy dữ liệu từ repo hay `target/debug`.
-2. Tìm `mystack.json` trước khi tạo bất kỳ thư mục dịch vụ nào. Có dấu vết v1 thì mở màn hình kiểm kê. Nếu cả hai layout cùng tồn tại hoặc phiên bản mới hơn ứng dụng, khóa ghi và cho chọn workspace. Nếu ổ ngoài bị tháo, hiển thị mất kết nối, không khởi tạo workspace trắng thay thế.
+2. Tìm `snekbox.json` trước khi tạo bất kỳ thư mục dịch vụ nào. Có dấu vết v1 thì mở màn hình kiểm kê. Nếu cả hai layout cùng tồn tại hoặc phiên bản mới hơn ứng dụng, khóa ghi và cho chọn workspace. Nếu ổ ngoài bị tháo, hiển thị mất kết nối, không khởi tạo workspace trắng thay thế.
 3. Ghi marker khi tạo mới hoặc khi migration đã kiểm tra xong. Ví dụ đề xuất dưới đây lưu đường dẫn tương đối theo root. Thư mục ngoài phải được đăng ký rõ, xác minh lại khi đổi máy.
 
 ```json
@@ -259,8 +259,8 @@ Ví dụ `config/sites/shop.json` sau khi chuyển đổi. ID `shop` được c�
 
 | Nguồn chính | Dữ liệu và quy tắc |
 |---|---|
-| `mystack.json`, `config/` | Đường dẫn, tùy chọn, profile, cấu hình dịch vụ và từng site. Bảng `projects` chỉ là chỉ mục có thể dựng lại |
-| `data/app/mystack.db` | `activity_logs`, `jobs`, `database_history`, `terminal_history`, `backup_schedules`, `deploy_history`, `deploy_sessions`. Giữ trạng thái và lịch sử, loại bí mật trước khi ghi |
+| `snekbox.json`, `config/` | Đường dẫn, tùy chọn, profile, cấu hình dịch vụ và từng site. Bảng `projects` chỉ là chỉ mục có thể dựng lại |
+| `data/app/snekbox.db` | `activity_logs`, `jobs`, `database_history`, `terminal_history`, `backup_schedules`, `deploy_history`, `deploy_sessions`. Giữ trạng thái và lịch sử, loại bí mật trước khi ghi |
 | `backups/projects/registry.json`, archive và báo cáo | `backup_history` và `nasani_reports` là chỉ mục dựng lại từ file. Đối chiếu checksum và báo file thiếu khi quét lại |
 | `data/app/deploy/` | Manifest và baseline theo profile, project và đích. Phiên trong SQLite tham chiếu đến file |
 | `assistant_history` trong SQLite | Chỉ lưu khi người dùng bật. Hỗ trợ xóa lịch sử, không nhập mặc định |
@@ -305,12 +305,12 @@ Ví dụ `config/sites/shop.json` sau khi chuyển đổi. ID `shop` được c�
 | `runtime/`, `bin/php/*/php.ini` | `config/<dịch-vụ>/` và `storage/runtime/` | So với mẫu, lưu bản gốc và phần tùy chỉnh trước khi sinh lại. Thông báo phiên PHP có thể hết hạn |
 | `data/tmp/`, `runtime/php-tmp/`, `data/phpmyadmin/tmp/`, vùng tạm của Windows | `storage/tmp/` theo tác vụ mới | Kiểm tra tác vụ dở trước. Không quét xóa thư mục TEMP hệ thống |
 | `logs/` | `storage/logs/` | Giữ log cũ trong vùng lịch sử riêng, kiểm tra mở file PHP tại dòng lỗi sau khi đổi root |
-| `localStorage` của Electron | `data/app/ui/` và SQLite `assistant_history` | Xuất `mystack:pinned-sites` qua bản Electron hỗ trợ xuất. `mystack:ai-history` chỉ nhập khi chọn |
+| `localStorage` của Electron | `data/app/ui/` và SQLite `assistant_history` | Xuất `snekbox:pinned-sites` qua bản Electron hỗ trợ xuất. `snekbox:ai-history` chỉ nhập khi chọn |
 | File chưa nhận diện hoặc đường dẫn lưu thủ công ngoài root | Báo cáo kiểm kê | Giữ nguyên tại nguồn, ghi rõ phần chưa sao lưu, không suy đoán quyền xóa |
 
 ### 4.2. Quy trình riêng cho database
 
-**Phân biệt ba loại dữ liệu** — `data/<engine>/<instance>/data/` chứa toàn bộ dữ liệu vật lý của từng máy chủ. `user/sql/` và `user/exports/` chứa file do người dùng thao tác. `backups/database/` chứa dump phục hồi do ứng dụng quản lý. Metadata quản lý MyStack nằm trong `config/` và `data/app/`. Xóa một site không đồng nghĩa được phép xóa schema hoặc datadir.
+**Phân biệt ba loại dữ liệu** — `data/<engine>/<instance>/data/` chứa toàn bộ dữ liệu vật lý của từng máy chủ. `user/sql/` và `user/exports/` chứa file do người dùng thao tác. `backups/database/` chứa dump phục hồi do ứng dụng quản lý. Metadata quản lý SnekBox nằm trong `config/` và `data/app/`. Xóa một site không đồng nghĩa được phép xóa schema hoặc datadir.
 
 1. Khi DB cũ còn chạy, ghi engine, phiên bản, port, datadir thực tế, charset, collation, danh sách schema và bảng, view, trigger, routine, event, quyền truy cập cần giữ. Đối chiếu với `settings`, `my.ini`, manifest và đường dẫn thật. Nếu giá trị khác nhau, lấy báo cáo để giải quyết trước khi sao chép.
 2. Ngừng ghi từ web, terminal, lịch và tác vụ nền. Tạo dump logic bằng công cụ tương ứng, ghi mã thoát, kích thước và checksum. Kiểm tra khôi phục trên instance cách ly. Không đưa mật khẩu vào đối số hiển thị hoặc log.
@@ -369,7 +369,7 @@ Các mốc G0–G6 tương ứng mục 6. Mỗi dòng là một phần có thể
 | G2 | `registry.js`, `installer.js`, `template.js` | Nạp gói mặc định và tùy chỉnh, tải, xác minh, giải nén riêng, post-install, reload | Báo trùng ID, lỗi mẫu, gói hỏng, thiếu exe. Cài lỗi vẫn giữ bản đang dùng |
 | G2 | `manager.js`, `ports.js` | Start, stop, restart từng dịch vụ và cả nhóm, phụ thuộc, timeout, tự khởi động lại | Dừng theo thứ tự ngược, giới hạn số lần thử lại, phân biệt cổng mở với dịch vụ sẵn sàng |
 | G2 | Apache, Nginx, PHP, `vhosts.js` | Chọn PHP mặc định và từng site, render host, HTTPS, docroot, kiểm tra cấu hình | Hai site khác PHP trả về đúng phiên bản, lỗi một cấu hình không làm mất bản tốt |
-| G2 | `hosts.js`, `ssl.js` | Xem trước thay đổi hosts, cấp chứng chỉ site, tin cậy CA khi được phép | Chỉ sửa vùng MyStack, giữ mục ngoài, xử lý UAC bị từ chối, thử lại không thêm trùng |
+| G2 | `hosts.js`, `ssl.js` | Xem trước thay đổi hosts, cấp chứng chỉ site, tin cậy CA khi được phép | Chỉ sửa vùng SnekBox, giữ mục ngoài, xử lý UAC bị từ chối, thử lại không thêm trùng |
 | G2 | `php-config.js`, `tools.js` | Đọc và sửa INI, extension, chọn Node, mở Adminer, phpMyAdmin và công cụ đã cài | Đổi runtime không ghi đè cấu hình phiên bản khác, đúng cổng DB, báo thiếu công cụ |
 | G3 | `sites.js`, `projects.js` | Phát hiện site, thêm đường dẫn ngoài, đổi host/PHP, clone, rename, cache, thao tác nhóm | Xem trước tác động, giữ liên kết, ghim và tùy chọn. Gỡ đăng ký giữ source và DB |
 | G3 | `scaffold.js` | Chọn ZIP hoặc thư mục, preset, mẫu .env, DB và SQL, tạo project, đăng ký site | Đích tồn tại thì dừng, lỗi giữa chừng chỉ hoàn tác tài nguyên vừa tạo, báo bước cần xử lý |
@@ -440,7 +440,7 @@ Mở rộng danh sách khóa hợp lệ của `openPath` cho `database`, `tmp`, 
 - [ ] Chuyển cấu hình PHP, môi trường từng site, Apache, virtual host, hosts và SSL. Tách thao tác cần UAC, kiểm thử khi người dùng từ chối.
 - [ ] Xác thực quyền sở hữu tiến trình trước khi dừng hoặc dọn tiến trình cũ. Thử PID được tái sử dụng, hai bản MySQL và trường hợp app bị đóng đột ngột.
 
-**Hoàn thành khi** có thể bật, tắt, khởi động lại nhóm dịch vụ nhiều lần, giữ đúng PHP của từng site và không dừng nhầm tiến trình ngoài MyStack.
+**Hoàn thành khi** có thể bật, tắt, khởi động lại nhóm dịch vụ nhiều lần, giữ đúng PHP của từng site và không dừng nhầm tiến trình ngoài SnekBox.
 
 ### Giai đoạn 3 · Dự án và công cụ làm việc
 
@@ -515,7 +515,7 @@ Nền tảng job, sự kiện và khóa phải có ở bước 07 trước khi t
 | MIG01 | Dừng sau từng bước migration, khởi động lại, nguồn có file thay đổi | Phát hiện khác biệt, không nhân đôi bản ghi, không ghi đè im lặng |
 | MIG02 | Cấu hình hỏng, trường lạ, site ngoài, thiếu ổ, profile không mở được | Cho xem báo cáo riêng từng mục, dữ liệu nguồn không đổi |
 | MIG03 | Tách site, đổi tên, cấu hình lỗi một site, nhập SQLite hai lần rồi xuất về v1 | Không trùng ID hoặc lịch, các site khác vẫn mở, khôi phục được cấu hình và lịch sử |
-| REL02 | Cập nhật exe và core, so bảy vùng còn lại cùng mystack.json trước lần chạy đầu | Không ghi đè file người dùng, mẫu tùy chỉnh hoặc dữ liệu DB |
+| REL02 | Cập nhật exe và core, so bảy vùng còn lại cùng snekbox.json trước lần chạy đầu | Không ghi đè file người dùng, mẫu tùy chỉnh hoặc dữ liệu DB |
 | DB01 | Hai engine cùng khai báo cổng 3306, instance có dữ liệu thiếu marker | Chặn init và thao tác nhầm máy chủ |
 | DB02 | Dump lớn, import bị hủy, khôi phục trên schema thử | RAM có giới hạn, báo trạng thái chính xác, kiểm chứng dữ liệu |
 | WEB01 | Hai PHP, HTTPS, từ chối UAC, đổi editor, log xoay | Site đúng PHP, mở đúng file và dòng, hosts ngoài phạm vi giữ nguyên |

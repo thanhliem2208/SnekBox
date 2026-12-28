@@ -1,0 +1,11 @@
+[package]
+name = "snekbox-terminal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snekbox-core.workspace = true
+snekbox-config.workspace = true
+snekbox-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true

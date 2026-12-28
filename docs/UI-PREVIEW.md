@@ -1,6 +1,6 @@
 # Xem trước giao diện SnekBox
 
-Bản preview dùng trực tiếp HTML/CSS/JS trong `mystack/apps/desktop/ui`. Không cần Rust, Visual Studio Build Tools, Electron hay `npm install`.
+Bản preview dùng trực tiếp HTML/CSS/JS trong `snekbox/apps/desktop/ui`. Không cần Rust, Visual Studio Build Tools, Electron hay `npm install`.
 
 ## Link xem trực tiếp
 

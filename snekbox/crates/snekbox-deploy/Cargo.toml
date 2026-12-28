@@ -1,0 +1,22 @@
+[package]
+name = "snekbox-deploy"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snekbox-core.workspace = true
+snekbox-storage.workspace = true
+snekbox-database.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

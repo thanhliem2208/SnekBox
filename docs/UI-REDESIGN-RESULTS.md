@@ -1,6 +1,6 @@
 # Kết quả tinh chỉnh giao diện SnekBox
 
-Ngày kiểm tra: 28/12/2026. Phạm vi mã nguồn: `mystack/apps/desktop/ui/`.
+Ngày kiểm tra: 28/12/2026. Phạm vi mã nguồn: `snekbox/apps/desktop/ui/`.
 
 Đã triển khai thành công lên [preview riêng tư hiện có](https://snekbox-ui-preview-2208.kh-ng-gian-l-2505.chatgpt.site) bằng Sites, giữ quyền truy cập chỉ chủ sở hữu. Mã nguồn bản triển khai: `cd8bb49bdf8fb26c600020a8bad74bca07b3fe86`.
 
