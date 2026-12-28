@@ -543,7 +543,7 @@ pub fn run() {
                                                 mgr.start(&id, &settings).await
                                             };
                                             match res {
-                                                Ok(()) => {
+                                                Ok(_) => {
                                                     let _ = append_activity(
                                                         &st.paths.activity_file(),
                                                         "service",
@@ -730,7 +730,7 @@ pub fn run() {
                                     mgr.start(&id, &settings).await
                                 };
                                 match res {
-                                    Ok(()) => started_any = true,
+                                    Ok(_) => started_any = true,
                                     Err(e) => {
                                         let err = e.to_string();
                                         let _ = append_activity(

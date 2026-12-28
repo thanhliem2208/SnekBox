@@ -291,7 +291,7 @@ where
             .start_file("backup-manifest.json", opts)
             .map_err(|e| SnekBoxError::Storage(e.to_string()))?;
         writer.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
-        let mut finished = writer
+        let finished = writer
             .finish()
             .map_err(|e| SnekBoxError::Storage(e.to_string()))?;
         finished.sync_all()?;

@@ -1536,8 +1536,6 @@ pub fn validate_project(
                 }
             }
             Err(e) => {
-                db_complete = false;
-                db_status = "unavailable".to_string();
                 let safe_err = sanitize_secret_text(&e.to_string());
                 let msg = format!("Không thể kết nối/liệt kê bảng DB '{}': {}", db_name, safe_err);
                 reasons.push(msg.clone());
@@ -1560,8 +1558,6 @@ pub fn validate_project(
             }
         }
     } else {
-        db_complete = false;
-        db_status = "unavailable".to_string();
         reasons.push("Chưa kết nối DB hoặc dự án chưa gắn database.".into());
         unchecked_codes.extend(ALL_DB_CODES.iter().map(|s| (*s).to_string()));
         checks.push(make_check(
