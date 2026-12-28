@@ -952,6 +952,7 @@ pub fn run() {
             ipc::devtools::preview_profile,
             ipc::devtools::apply_profile,
             ipc::devtools::check_update,
+            ipc::devtools::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SnekBox desktop application");

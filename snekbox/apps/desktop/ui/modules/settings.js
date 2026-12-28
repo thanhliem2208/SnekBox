@@ -241,11 +241,48 @@
       document.querySelector('#profile-dialog')?.close();
       await snekbox.mutate(() => window.api.applyProfile([]), 'Đã nhập cấu hình.');
     });
-    document.querySelector('#check-update-btn')?.addEventListener('click', async () => {
-      const res = await snekbox.invokeData(() => window.api.checkUpdate());
-      if (!res) return;
-      if (res.hasUpdate) snekbox.toast(`Có bản mới v${res.latestVersion}!`, 'info', 5000);
-      else snekbox.toast(`Bạn đang dùng bản mới nhất (v${res.currentVersion}).`, 'success');
+    document.querySelector('#check-update-btn')?.addEventListener('click', async event => {
+      const btn = event.currentTarget;
+      const originalText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Đang kiểm tra...';
+      try {
+        const res = await snekbox.invokeData(() => window.api.checkUpdate());
+        if (!res) return;
+        if (!res.hasUpdate) {
+          snekbox.toast(`Bạn đang dùng bản mới nhất (v${res.currentVersion}).`, 'success');
+          return;
+        }
+        const notes = (res.notes || '').trim();
+        const detail = notes ? `\n\n${notes.slice(0, 320)}` : '';
+        if (res.assetUrl && window.api.installUpdate) {
+          const sizeMb = res.assetSize ? ` (${(res.assetSize / (1024 * 1024)).toFixed(1)} MB)` : '';
+          snekbox.modal.confirmAction({
+            title: `Có bản cập nhật v${res.latestVersion}`,
+            description: `Phiên bản hiện tại: v${res.currentVersion}. Tải và cài đặt bản mới${sizeMb}? Ứng dụng sẽ tự đóng khi bộ cài chạy.${detail}`,
+            confirmLabel: 'Tải & cài đặt',
+            onConfirm: async () => {
+              snekbox.toast(`Đang tải bản cập nhật v${res.latestVersion}...`, 'info', 6000);
+              const installRes = await snekbox.invokeData(() => window.api.installUpdate(res.assetUrl, res.assetName));
+              if (!installRes && res.downloadUrl) {
+                window.api.openUrl?.(res.downloadUrl);
+              }
+            }
+          });
+        } else if (res.downloadUrl) {
+          snekbox.modal.confirmAction({
+            title: `Có bản cập nhật v${res.latestVersion}`,
+            description: `Phiên bản hiện tại: v${res.currentVersion}. Mở trang GitHub Releases để tải bản mới?${detail}`,
+            confirmLabel: 'Mở trang tải',
+            onConfirm: () => window.api.openUrl?.(res.downloadUrl)
+          });
+        } else {
+          snekbox.toast(`Có bản mới v${res.latestVersion}!`, 'info', 5000);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+      }
     });
     document.querySelectorAll('[data-reset-mod]').forEach(btn => {
       btn.addEventListener('click', () => {

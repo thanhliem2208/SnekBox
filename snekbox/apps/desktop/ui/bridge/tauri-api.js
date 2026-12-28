@@ -202,6 +202,7 @@
     gitClone: (url, folderName) => invoke('git_clone', { url, folderName }),
     gitGitignore: (name, preset) => invoke('git_gitignore', { name, preset: preset ?? null }),
     checkUpdate: () => invoke('check_update'),
+    installUpdate: (url, fileName) => invoke('install_update', { url, fileName: fileName ?? null }),
     quit: () => invoke('quit'),
     workspaceInfo: () => invoke('workspace_info'),
     storageOverview: () => invoke('storage_overview'),

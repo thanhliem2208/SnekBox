@@ -11,4 +11,4 @@ pub use planner::{parse_local_plan, requires_confirmation, tool_catalog};
 pub use profile::{
     apply_profile, export_profile, import_profile, preview_profile, ExportedProfile,
 };
-pub use updater::{check_update, compare_semver};
+pub use updater::{check_update, compare_semver, download_update_installer};

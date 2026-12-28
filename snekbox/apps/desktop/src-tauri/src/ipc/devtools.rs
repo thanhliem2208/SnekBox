@@ -1,9 +1,9 @@
 use crate::AppState;
 use snekbox_assistant::{
     apply_profile as apply_prof, can_use_remote_llm, check_update as run_check_update,
-    export_profile as export_prof, import_profile as import_prof, load_ai_config, mask_ai_config,
-    parse_local_plan, preview_profile as preview_prof, requires_confirmation, run_remote_agent,
-    save_ai_config, test_llm_config, AiConfig,
+    download_update_installer, export_profile as export_prof, import_profile as import_prof,
+    load_ai_config, mask_ai_config, parse_local_plan, preview_profile as preview_prof,
+    requires_confirmation, run_remote_agent, save_ai_config, test_llm_config, AiConfig,
 };
 use snekbox_backup::list_backups;
 use snekbox_core::IpcResponse;
@@ -20,7 +20,7 @@ use snekbox_terminal::{load_terminal_commands, save_terminal_commands, TerminalC
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio_util::sync::CancellationToken;
 
@@ -722,6 +722,33 @@ pub async fn apply_profile(
 }
 
 #[tauri::command]
-pub async fn check_update() -> IpcResponse<Value> {
-    IpcResponse::from_result(run_check_update("2.0.0").await)
+pub async fn check_update(app: AppHandle) -> IpcResponse<Value> {
+    let version = app.package_info().version.to_string();
+    IpcResponse::from_result(run_check_update(&version).await)
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    url: String,
+    file_name: Option<String>,
+) -> IpcResponse<Value> {
+    let name = file_name.unwrap_or_else(|| "snekbox-update-setup.exe".into());
+    let installer_path = match download_update_installer(&url, &name).await {
+        Ok(p) => p,
+        Err(e) => return IpcResponse::err(e.to_string()),
+    };
+    if let Err(e) = std::process::Command::new(&installer_path).spawn() {
+        return IpcResponse::err(format!("Không thể mở bộ cài: {}", e));
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let st = handle.state::<AppState>();
+        st.shutdown_and_exit(&handle).await;
+    });
+    IpcResponse::ok(json!({
+        "installerPath": installer_path.display().to_string(),
+        "launching": true
+    }))
 }
