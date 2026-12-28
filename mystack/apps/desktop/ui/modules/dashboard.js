@@ -139,56 +139,11 @@
   }
 
   function renderServiceStrip(data) {
-    const strip = document.querySelector('#dash-service-strip');
-    if (!strip || !data) return;
+    window.devtoolDashboard?.render?.(data);
+  }
 
-    const runnable = (data.services || []).filter(s => s.type === 'service');
-    const anyRunning = runnable.some(s => s.state === 'running');
-    const toggleAllBtn = document.querySelector('#dash-toggle-all');
-    if (toggleAllBtn) {
-      toggleAllBtn.textContent = anyRunning ? '■ Dừng tất cả' : '▶ Chạy tất cả';
-      toggleAllBtn.dataset.mode = anyRunning ? 'stop' : 'start';
-      toggleAllBtn.classList.toggle('button--danger', anyRunning);
-    }
-
-    const dbServer = data.settings?.databaseServer || 'mariadb';
-    const featured = runnable.filter(svc => svc.installed || svc.id === 'apache' || svc.id === dbServer);
-
-    const pills = featured.map(svc => {
-      const running = svc.state === 'running';
-      const pill = mystack.makeEl('div', running ? 'service-pill service-pill--live' : 'service-pill');
-      const dot = mystack.makeEl('span', running ? 'service-pill__dot service-pill__dot--live' : 'service-pill__dot');
-      const info = mystack.makeEl('div', 'service-pill__info');
-      const port = svc.id === 'apache'
-        ? `:${data.settings.apachePort}`
-        : ['mysql', 'mariadb'].includes(svc.id)
-          ? `:${data.settings.mysqlPort}`
-          : svc.id === 'mailpit' ? ':8025' : (svc.installed ? '' : 'chưa cài');
-      info.append(mystack.makeEl('strong', 'service-pill__name', svc.name));
-      if (port) info.append(mystack.makeEl('span', 'service-pill__port', port));
-
-      const btn = mystack.makeEl('button', running ? 'service-pill__btn service-pill__btn--stop' : 'service-pill__btn', svc.installed ? (running ? '■' : '▶') : '+');
-      btn.type = 'button';
-      btn.title = svc.installed ? (running ? `Dừng ${svc.name}` : `Chạy ${svc.name}`) : `Cài ${svc.name}`;
-      btn.addEventListener('click', () => {
-        if (!svc.installed) {
-          mystack.showView('services');
-          return;
-        }
-        if (running) mystack.mutate(() => window.api.stop(svc.id), `Đã dừng ${svc.name}.`);
-        else mystack.mutate(() => window.api.start(svc.id), `Đã chạy ${svc.name}.`);
-      });
-
-      pill.append(dot, info, btn);
-      return pill;
-    });
-
-    const more = mystack.makeEl('button', 'service-pill service-pill--more', 'Dịch vụ →');
-    more.type = 'button';
-    more.addEventListener('click', () => mystack.showView('services'));
-    pills.push(more);
-
-    strip.replaceChildren(...pills);
+  function renderError(message, onRetry) {
+    window.devtoolDashboard?.renderError?.(message, onRetry);
   }
 
   function renderRecentProjects(data) {
@@ -229,6 +184,7 @@
       const openBtn = mystack.makeEl('button', 'button button--quiet button--compact', '↗');
       openBtn.type = 'button';
       openBtn.title = 'Mở website';
+      openBtn.setAttribute('aria-label', `Mở website ${site.host}`);
       openBtn.addEventListener('click', () => {
         const port = site.https ? data.settings.apacheSslPort : data.settings.apachePort;
         const url = `${site.https ? 'https://' : 'http://'}${site.host}:${port}`;
@@ -348,7 +304,6 @@
     if (!data) return;
     renderServiceStrip(data);
     renderRecentProjects(data);
-    document.querySelector('#dash-php-default').textContent = (data.settings.phpRuntime || 'php').toUpperCase();
     const dbCount = mystack.state.databases.length;
     document.querySelector('#dash-counts-val').textContent = String((data.sites || []).length);
     document.querySelector('#dash-db-count').textContent = `${dbCount} DB`;
@@ -376,11 +331,6 @@
     document.querySelector('#dash-create-project')?.addEventListener('click', () => mystack.modules.scaffold?.open());
     document.querySelector('#dash-view-all-sites')?.addEventListener('click', () => mystack.showView('sites'));
     document.querySelector('#dash-ask-ai')?.addEventListener('click', () => mystack.askAi('/check'));
-    document.querySelector('#dash-toggle-all')?.addEventListener('click', event => {
-      const mode = event.currentTarget.dataset.mode;
-      if (mode === 'stop') mystack.mutate(() => window.api.stopAll(), 'Đã dừng tất cả dịch vụ.');
-      else mystack.mutate(() => window.api.startAll(), 'Đã chạy tất cả dịch vụ.');
-    });
     document.querySelectorAll('[data-dash-feed]').forEach(btn => {
       btn.addEventListener('click', () => switchFeedTab(btn.dataset.dashFeed));
     });
@@ -415,5 +365,5 @@
     switchFeedTab('alerts');
   }
 
-  mystack.modules.dashboard = { init, refresh, refreshJobs, renderJobs, startPolling, stopPolling, renderServiceStrip, renderRecentProjects };
+  mystack.modules.dashboard = { init, refresh, refreshJobs, renderJobs, startPolling, stopPolling, renderServiceStrip, renderError, renderRecentProjects };
 })();

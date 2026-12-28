@@ -151,19 +151,28 @@ mystack.mutate = async (action, message) => {
   }
 };
 
+const systemTheme = window.matchMedia?.('(prefers-color-scheme: light)');
+
 mystack.applyTheme = theme => {
   const root = document.documentElement;
-  let effective = theme || 'dark';
+  const preference = ['light', 'dark', 'system'].includes(theme) ? theme : 'dark';
+  mystack.state.themePreference = preference;
+  let effective = preference;
   if (effective === 'system') {
-    effective = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    effective = systemTheme?.matches ? 'light' : 'dark';
   }
   root.setAttribute('data-theme', effective);
   const toggleBtn = document.querySelector('#theme-toggle-btn');
   if (toggleBtn) {
     toggleBtn.textContent = effective === 'light' ? '☾' : '☀';
     toggleBtn.title = effective === 'light' ? 'Chuyển Dark Mode' : 'Chuyển Light Mode';
+    toggleBtn.setAttribute('aria-label', toggleBtn.title);
   }
 };
+
+systemTheme?.addEventListener('change', () => {
+  if (mystack.state.themePreference === 'system') mystack.applyTheme('system');
+});
 
 mystack.applyCompact = enabled => {
   document.documentElement.setAttribute('data-compact', enabled ? 'true' : 'false');

@@ -1,6 +1,22 @@
 (() => {
   const mystack = window.MyStack;
   let healthSignature = '';
+  let themePreview = null;
+  let savedTheme = null;
+
+  function syncTheme(theme, force = false) {
+    if (force || (savedTheme !== null && savedTheme !== theme)) themePreview = null;
+    savedTheme = theme;
+    const select = document.querySelector('#ui-theme');
+    if (select) select.value = themePreview || theme;
+  }
+
+  function cancelThemePreview() {
+    themePreview = null;
+    const theme = mystack.state.current?.settings?.theme || 'dark';
+    syncTheme(theme, true);
+    mystack.applyTheme(theme);
+  }
 
   function switchSubTab(tab) {
     const target = ['general', 'runtime', 'license', 'health'].includes(tab) ? tab : 'general';
@@ -75,7 +91,7 @@
     document.querySelector('#mysql-port').value = s.mysqlPort;
     document.querySelector('#database-server').value = s.databaseServer;
     document.querySelector('#site-tld').value = s.tld;
-    document.querySelector('#ui-theme').value = s.theme || 'dark';
+    syncTheme(s.theme || 'dark');
     document.querySelector('#default-editor').value = s.defaultEditor || 'vscode';
     document.querySelector('#custom-editor-path').value = s.customEditorPath || '';
     document.querySelector('#backup-retention').value = s.backupRetention || 10;
@@ -131,6 +147,11 @@
   }
 
   function init() {
+    document.querySelector('#ui-theme')?.addEventListener('change', event => {
+      themePreview = event.target.value;
+      mystack.applyTheme(themePreview);
+    });
+    document.querySelector('#cancel-theme-preview')?.addEventListener('click', cancelThemePreview);
     document.querySelectorAll('[data-set-tab]').forEach(btn => {
       btn.addEventListener('click', () => switchSubTab(btn.dataset.setTab));
     });
@@ -188,6 +209,7 @@
       };
       const saved = await mystack.mutate(() => window.api.setSettings(payload), 'Đã lưu cài đặt.');
       if (saved) {
+        syncTheme(saved.theme || 'dark', true);
         mystack.applyTheme(saved.theme);
         mystack.applyCompact(saved.compactMode);
       }
@@ -240,5 +262,5 @@
     });
   }
 
-  mystack.modules.settings = { init, fillSettings, renderHealth, openTab: switchSubTab };
+  mystack.modules.settings = { init, fillSettings, renderHealth, openTab: switchSubTab, syncTheme, cancelThemePreview, previewTheme: () => themePreview };
 })();

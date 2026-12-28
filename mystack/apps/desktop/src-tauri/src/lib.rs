@@ -175,6 +175,7 @@ impl AppState {
             .services
             .iter()
             .map(|s| ServiceSummary {
+                port: s.port.clone(),
                 id: s.id.clone(),
                 name: s.display_name().to_string(),
                 service_type: s.effective_type().to_string(),
@@ -283,6 +284,7 @@ impl AppState {
             "my.ini".into(),
             self.paths.service_runtime_dir(db_id).join("my.ini"),
         );
+        map.insert("hosts".into(), self.hosts_path.clone());
         map
     }
 }
@@ -463,37 +465,55 @@ pub fn run() {
 
             let sched_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
+                let mut first_tick = true;
                 loop {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    let wait = if first_tick {
+                        first_tick = false;
+                        Duration::from_secs(3)
+                    } else {
+                        Duration::from_secs(60)
+                    };
+                    tokio::time::sleep(wait).await;
                     let st = sched_handle.state::<AppState>();
                     if st.is_quitting() {
                         break;
                     }
                     let mut schedule = load_backup_schedule(&st.paths.backup_schedule_file());
-                    let due = st.backup_scheduler.lock().await.due_projects(&schedule);
+                    let due = st.backup_scheduler.lock().await.due_items(&schedule);
                     if due.is_empty() {
                         continue;
                     }
                     let settings = st.settings.read().unwrap().clone();
                     let sites_list = load_sites(&st.paths, &settings).unwrap_or_default();
                     let db_client = DatabaseClient::from_workspace(&st.paths, &settings).ok();
-                    for (proj, slot) in due {
+                    for item in due {
+                        let proj = item.project.clone();
+                        let now_iso = chrono::Utc::now().to_rfc3339();
                         if let Some(site) = sites_list.iter().find(|s| s.name == proj) {
                             let dedupe = format!("sched-backup:{}", proj);
-                            let (ctx, _) = st.job_queue.begin(JobSpec {
+                            let (ctx, deduped) = st.job_queue.begin(JobSpec {
                                 job_type: "backup".into(),
                                 project: proj.clone(),
                                 label: format!("Sao lưu tự động {}", proj),
                                 dedupe_key: dedupe.clone(),
                                 cancellable: true,
                             });
+                            if deduped {
+                                st.backup_scheduler.lock().await.mark_done(&proj);
+                                continue;
+                            }
+                            let client_opt = if item.backup_type != "source" && !site.db_name.is_empty() {
+                                db_client.as_ref()
+                            } else {
+                                None
+                            };
                             let res = create_backup(
                                 &st.paths,
                                 site,
-                                db_client.as_ref(),
-                                &schedule.backup_type,
+                                client_opt,
+                                &item.backup_type,
                                 "Lịch tự động",
-                                schedule.retention,
+                                item.retention,
                                 Some(&ctx.token),
                                 |p| {
                                     let pct = p["percent"].as_u64().unwrap_or(0) as u32;
@@ -503,21 +523,46 @@ pub fn run() {
                                     let _ = sched_handle.emit("backup-progress", p);
                                 },
                             );
-                            match &res {
-                                Ok(_) => st.job_queue.finish_ok(&ctx.job_id, &dedupe),
-                                Err(e) => st.job_queue.finish_err(
-                                    &ctx.job_id,
-                                    &dedupe,
-                                    &e.to_string(),
-                                    ctx.is_cancelled(),
-                                ),
+                            if let Some(pos) = schedule.items.iter().position(|i| i.project == proj) {
+                                schedule.items[pos].last_run_at = now_iso.clone();
+                                match &res {
+                                    Ok(entry) => {
+                                        st.job_queue.finish_ok(&ctx.job_id, &dedupe);
+                                        schedule.items[pos].last_success_at = now_iso.clone();
+                                        schedule.items[pos].last_error.clear();
+                                        schedule.items[pos].last_backup_id = entry.id.clone();
+                                        let hrs = schedule.items[pos].interval_hours as i64;
+                                        schedule.items[pos].next_run_at =
+                                            (chrono::Utc::now() + chrono::Duration::hours(hrs))
+                                                .to_rfc3339();
+                                    }
+                                    Err(e) => {
+                                        let msg = e.to_string();
+                                        st.job_queue.finish_err(
+                                            &ctx.job_id,
+                                            &dedupe,
+                                            &msg,
+                                            ctx.is_cancelled(),
+                                        );
+                                        schedule.items[pos].last_error = msg;
+                                    }
+                                }
+                            } else {
+                                match &res {
+                                    Ok(_) => st.job_queue.finish_ok(&ctx.job_id, &dedupe),
+                                    Err(e) => st.job_queue.finish_err(
+                                        &ctx.job_id,
+                                        &dedupe,
+                                        &e.to_string(),
+                                        ctx.is_cancelled(),
+                                    ),
+                                }
                             }
-                            schedule.last_run_slot = slot;
-                            schedule.last_run_at = chrono::Utc::now().to_rfc3339();
-                            schedule.last_status = if res.is_ok() { "ok" } else { "error" }.into();
+                            schedule.last_run_at = now_iso;
                             let _ = save_backup_schedule(&st.paths.backup_schedule_file(), &schedule);
                             let _ = sched_handle.emit("backup-schedule-update", schedule.clone());
                         }
+                        st.backup_scheduler.lock().await.mark_done(&proj);
                     }
                 }
             });

@@ -6,5 +6,6 @@ pub use backup::{
     strip_database_directives, test_restore_backup, verify_backup, BackupEntry,
 };
 pub use scheduler::{
-    load_backup_schedule, save_backup_schedule, BackupSchedule, BackupScheduler,
+    load_backup_schedule, normalize_schedule_item, save_backup_schedule, update_backup_schedule,
+    BackupSchedule, BackupScheduleItem, BackupScheduler,
 };

@@ -86,6 +86,9 @@
 
   function showView(name) {
     const target = document.querySelector(`#view-${name}`) ? name : 'dashboard';
+    if (mystack.state.activeView === 'settings' && target !== 'settings') mystack.modules.settings?.cancelThemePreview();
+    document.body.removeAttribute('data-mobile-nav');
+    document.querySelector('#mobile-nav-toggle')?.setAttribute('aria-expanded', 'false');
     mystack.state.activeView = target;
     document.querySelectorAll('.tab-view').forEach(panel => {
       const match = panel.id === `view-${target}`;
@@ -102,6 +105,7 @@
     if (target === 'dashboard') {
       mystack.modules.dashboard?.refresh(false);
       mystack.modules.dashboard?.startPolling();
+      window.dispatchEvent(new CustomEvent('devtool-dashboard-show'));
     } else {
       mystack.modules.dashboard?.stopPolling();
     }
@@ -128,7 +132,8 @@
     if (!data) return;
     mystack.state.current = data;
     syncVipUi(Boolean(data.vipActive), data.vipMode || 'none');
-    mystack.applyTheme(data.settings.theme || 'dark');
+    mystack.modules.settings?.syncTheme(data.settings.theme || 'dark');
+    mystack.applyTheme(mystack.modules.settings?.previewTheme() || data.settings.theme || 'dark');
     mystack.applyCompact(Boolean(data.settings.compactMode));
     mystack.applySidebarCollapsed(Boolean(data.settings.sidebarCollapsed));
     updateOverview(data);
@@ -165,6 +170,14 @@
     ];
     if (mystack.state.current?.vipActive) {
       items.push({ label: 'Mở Deploy Hosting', hint: 'VIP', action: () => showView('deploy') });
+    }
+    for (const service of mystack.state.current?.services || []) {
+      if (!['service', 'runtime'].includes(service.type)) continue;
+      const port = window.devtoolDashboard?.portOf?.(service, mystack.state.current.settings);
+      items.push({ label: service.name, hint: port ? 'localhost:' + port : service.type, action: () => {
+        showView('dashboard');
+        requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('devtool-select', { detail: service.id })));
+      } });
     }
     for (const site of (mystack.state.current?.sites || [])) {
       items.push({
@@ -212,6 +225,11 @@
   }
 
   function bindGlobalUi() {
+    document.querySelector('#mobile-nav-toggle')?.addEventListener('click', () => {
+      const open = document.body.getAttribute('data-mobile-nav') !== 'open';
+      document.body.setAttribute('data-mobile-nav', open ? 'open' : 'closed');
+      document.querySelector('#mobile-nav-toggle').setAttribute('aria-expanded', String(open));
+    });
     document.querySelectorAll('.navigation__item[data-view]').forEach(btn => {
       btn.addEventListener('click', () => showView(btn.dataset.view));
     });
@@ -225,7 +243,21 @@
       const next = cur === 'dark' ? 'light' : 'dark';
       mystack.applyTheme(next);
       if (mystack.state.current?.settings) mystack.state.current.settings.theme = next;
+      mystack.modules.settings?.syncTheme(next, true);
       window.api.setSettings({ theme: next }).catch(() => {});
+    });
+    document.querySelector('#dialog-command').addEventListener('keydown', event => {
+      const options = [...document.querySelectorAll('#command-list .command-item')];
+      if (!options.length) return;
+      const index = options.indexOf(document.activeElement);
+      if (event.key === 'Enter' && index < 0) {
+        event.preventDefault();
+        options[0].click();
+      } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const next = event.key === 'ArrowDown' ? index + 1 : index < 0 ? options.length - 1 : index - 1;
+        options[(next + options.length) % options.length].focus();
+      }
     });
     document.querySelector('#open-command')?.addEventListener('click', openCommandPalette);
     document.querySelector('#command-input')?.addEventListener('input', e => renderCommandList(e.target.value));
@@ -252,6 +284,11 @@
       btn.addEventListener('click', () => mystack.request(() => window.api.openConfig(btn.dataset.openConfig)));
     });
     document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && document.body.getAttribute('data-mobile-nav') === 'open') {
+        document.body.removeAttribute('data-mobile-nav');
+        document.querySelector('#mobile-nav-toggle')?.setAttribute('aria-expanded', 'false');
+        document.querySelector('#mobile-nav-toggle')?.focus();
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         openCommandPalette();
@@ -282,13 +319,25 @@
       if (lbl && p.stage) lbl.textContent = p.stage === 'extract' ? 'Đang giải nén…' : p.stage === 'done' ? 'Hoàn tất.' : 'Đang tải về…';
     });
 
-    const initial = await window.api.state().catch(() => null);
+    const retryBootstrap = async () => {
+      const fresh = await window.api.state().catch(err => ({ ok: false, error: err?.message || 'Không thể kết nối backend Tauri.' }));
+      if (fresh?.ok) {
+        renderAll(fresh.data);
+        showView(fresh.data.settings?.lastView || 'dashboard');
+      } else {
+        showView('dashboard');
+        mystack.modules.dashboard?.renderError(fresh?.error || 'Không thể kết nối backend Tauri.', retryBootstrap);
+      }
+    };
+
+    const initial = await window.api.state().catch(err => ({ ok: false, error: err?.message || 'Không thể kết nối backend Tauri.' }));
     if (initial?.ok) {
       renderAll(initial.data);
       const startView = initial.data.settings?.lastView || 'dashboard';
       showView(startView);
     } else {
       showView('dashboard');
+      mystack.modules.dashboard?.renderError(initial?.error || 'Không thể kết nối backend Tauri.', retryBootstrap);
     }
   }
 

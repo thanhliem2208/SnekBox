@@ -24,11 +24,17 @@ const SYSTEM_DBS: &[&str] = &[
     "phpmyadmin",
 ];
 
+fn default_db_host() -> String {
+    "127.0.0.1".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseConnectionOptions {
     pub client_exe: PathBuf,
     pub dump_exe: PathBuf,
+    #[serde(default = "default_db_host")]
+    pub host: String,
     pub port: u16,
     pub user: String,
     pub password: String,
@@ -62,7 +68,7 @@ pub struct SchemaCompareResult {
     pub only_in_a: Vec<String>,
     pub only_in_b: Vec<String>,
     pub common_count: usize,
-    pub column_diffs: Vec<Value>,
+    pub diffs: Vec<Value>,
 }
 
 pub fn validate_db_name(name: &str) -> Result<String> {
@@ -129,6 +135,12 @@ pub fn validate_read_only_sql(sql: &str) -> Result<String> {
 
 pub fn escape_sql_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+pub fn escape_like_pattern(value: &str) -> String {
+    escape_sql_string(value)
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 pub fn backup_filename(name: &str) -> Result<String> {
@@ -199,6 +211,7 @@ pub fn connection_options(
     Ok(DatabaseConnectionOptions {
         client_exe: find_bin(client_name),
         dump_exe: find_bin(dump_name),
+        host: "127.0.0.1".to_string(),
         port: settings.mysql_port,
         user: "root".to_string(),
         password: String::new(),
@@ -222,11 +235,16 @@ impl DatabaseClient {
     }
 
     fn common_args(&self) -> Vec<String> {
+        let host = if self.opts.host.trim().is_empty() {
+            "127.0.0.1"
+        } else {
+            self.opts.host.trim()
+        };
         vec![
             "--no-defaults".into(),
             "--protocol=TCP".into(),
             "--default-character-set=utf8mb4".into(),
-            "--host=127.0.0.1".into(),
+            format!("--host={}", host),
             format!("--port={}", self.opts.port),
             format!("--user={}", self.opts.user),
         ]
@@ -429,9 +447,12 @@ impl DatabaseClient {
         let temp = destination.with_extension("sql.part");
         let mut args = vec!["--single-transaction".to_string()];
         match mode {
-            "schema" => args.push("--no-data".to_string()),
+            "schema" => {
+                args.push("--no-data".to_string());
+                args.push("--databases".to_string());
+            }
             "data" => args.push("--no-create-info".to_string()),
-            _ => {}
+            _ => args.push("--databases".to_string()),
         }
         args.push(valid);
 
@@ -598,7 +619,7 @@ impl DatabaseClient {
     fn schema_columns(&self, db_name: &str) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
         let valid = validate_db_name(db_name)?;
         let sql = format!(
-            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{}' ORDER BY TABLE_NAME, ORDINAL_POSITION",
+            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{}' ORDER BY TABLE_NAME, ORDINAL_POSITION",
             escape_sql_string(&valid)
         );
         let raw = self.run_sql_text(None, &sql, true)?;
@@ -608,7 +629,13 @@ impl DatabaseClient {
             let tbl = parts.next().unwrap_or("").to_string();
             let col = parts.next().unwrap_or("").to_string();
             let typ = parts.next().unwrap_or("").to_string();
-            map.entry(tbl).or_default().insert(col, typ);
+            let nullable = parts.next().unwrap_or("").to_string();
+            let sig = if nullable.is_empty() {
+                typ
+            } else {
+                format!("{}|{}", typ, nullable)
+            };
+            map.entry(tbl).or_default().insert(col, sig);
         }
         Ok(map)
     }
@@ -620,33 +647,33 @@ impl DatabaseClient {
         let keys_b: BTreeSet<&String> = map_b.keys().collect();
         let only_in_a: Vec<String> = keys_a.difference(&keys_b).map(|s| (*s).clone()).collect();
         let only_in_b: Vec<String> = keys_b.difference(&keys_a).map(|s| (*s).clone()).collect();
-        let mut column_diffs = Vec::new();
+        let mut diffs = Vec::new();
         let mut common_count = 0usize;
         for tbl in keys_a.intersection(&keys_b) {
             common_count += 1;
             let cols_a = &map_a[*tbl];
             let cols_b = &map_b[*tbl];
             if cols_a != cols_b {
-                let mut only_cols_a = Vec::new();
-                let mut only_cols_b = Vec::new();
-                let mut type_changed = Vec::new();
+                let mut missing_in_b = Vec::new();
+                let mut missing_in_a = Vec::new();
+                let mut type_diffs = Vec::new();
                 for (c, t) in cols_a {
                     match cols_b.get(c) {
-                        None => only_cols_a.push(c.clone()),
-                        Some(tb) if tb != t => type_changed.push(json!({ "column": c, "a": t, "b": tb })),
+                        None => missing_in_b.push(c.clone()),
+                        Some(tb) if tb != t => type_diffs.push(json!({ "column": c, "a": t, "b": tb })),
                         _ => {}
                     }
                 }
                 for c in cols_b.keys() {
                     if !cols_a.contains_key(c) {
-                        only_cols_b.push(c.clone());
+                        missing_in_a.push(c.clone());
                     }
                 }
-                column_diffs.push(json!({
+                diffs.push(json!({
                     "table": tbl,
-                    "onlyInA": only_cols_a,
-                    "onlyInB": only_cols_b,
-                    "typeChanged": type_changed
+                    "missingInB": missing_in_b,
+                    "missingInA": missing_in_a,
+                    "typeDiffs": type_diffs
                 }));
             }
         }
@@ -656,7 +683,7 @@ impl DatabaseClient {
             only_in_a,
             only_in_b,
             common_count,
-            column_diffs,
+            diffs,
         })
     }
 
@@ -684,19 +711,26 @@ impl DatabaseClient {
 
     pub fn preview_domain_replace(&self, name: &str, old_domain: &str, new_domain: &str) -> Result<Value> {
         let valid = validate_db_name(name)?;
-        if old_domain.trim().is_empty() || new_domain.trim().is_empty() {
+        let old_trimmed = old_domain.trim();
+        let new_trimmed = new_domain.trim();
+        if old_trimmed.is_empty() {
             return Err(MyStackError::Validation(
-                "Domain cũ và domain mới không được để trống.".into(),
+                "Domain cũ không được để trống.".into(),
+            ));
+        }
+        if old_trimmed == new_trimmed {
+            return Err(MyStackError::Validation(
+                "Domain mới phải khác domain cũ.".into(),
             ));
         }
         let cols = self.find_text_columns(&valid)?;
-        let escaped = escape_sql_string(old_domain.trim());
+        let like_escaped = escape_like_pattern(old_trimmed);
         let mut matches = Vec::new();
         let mut total_rows = 0u64;
         for (tbl, col) in cols {
             let sql = format!(
                 "SELECT COUNT(*) FROM `{}`.`{}` WHERE `{}` LIKE '%{}%'",
-                valid, tbl, col, escaped
+                valid, tbl, col, like_escaped
             );
             if let Ok(raw) = self.run_sql_text(None, &sql, true) {
                 let count = raw.trim().parse::<u64>().unwrap_or(0);
@@ -708,8 +742,8 @@ impl DatabaseClient {
         }
         Ok(json!({
             "database": valid,
-            "oldDomain": old_domain.trim(),
-            "newDomain": new_domain.trim(),
+            "oldDomain": old_trimmed,
+            "newDomain": new_trimmed,
             "totalRows": total_rows,
             "matches": matches
         }))
@@ -717,9 +751,12 @@ impl DatabaseClient {
 
     pub fn replace_domain(&self, name: &str, old_domain: &str, new_domain: &str) -> Result<Value> {
         let valid = validate_db_name(name)?;
-        let preview = self.preview_domain_replace(&valid, old_domain, new_domain)?;
-        let old_esc = escape_sql_string(old_domain.trim());
-        let new_esc = escape_sql_string(new_domain.trim());
+        let old_trimmed = old_domain.trim();
+        let new_trimmed = new_domain.trim();
+        let preview = self.preview_domain_replace(&valid, old_trimmed, new_trimmed)?;
+        let old_esc = escape_sql_string(old_trimmed);
+        let like_esc = escape_like_pattern(old_trimmed);
+        let new_esc = escape_sql_string(new_trimmed);
         let mut updated_tables = Vec::new();
         let mut total_rows = 0u64;
         if let Some(arr) = preview.get("matches").and_then(|v| v.as_array()) {
@@ -732,18 +769,21 @@ impl DatabaseClient {
                 }
                 let sql = format!(
                     "UPDATE `{}`.`{}` SET `{}` = REPLACE(`{}`, '{}', '{}') WHERE `{}` LIKE '%{}%'",
-                    valid, tbl, col, col, old_esc, new_esc, col, old_esc
+                    valid, tbl, col, col, old_esc, new_esc, col, like_esc
                 );
                 self.run_sql_text(None, &sql, true)?;
                 total_rows += cnt;
                 updated_tables.push(json!({ "table": tbl, "column": col, "rows": cnt }));
             }
         }
+        let updated_columns = updated_tables.len();
         Ok(json!({
             "database": valid,
-            "oldDomain": old_domain.trim(),
-            "newDomain": new_domain.trim(),
+            "oldDomain": old_trimmed,
+            "newDomain": new_trimmed,
             "totalRows": total_rows,
+            "matches": preview["matches"],
+            "updatedColumns": updated_columns,
             "updated": updated_tables
         }))
     }

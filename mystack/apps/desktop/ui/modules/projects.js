@@ -29,6 +29,7 @@
     const adminUrl = site.adminPath ? `${url}${site.adminPath}` : '';
     const items = [
       { label: 'Bắt đầu làm việc', hint: 'PHP Env', action: () => openWorkspaceLaunch(site.name) },
+      { label: site.enabled !== false ? 'Tắt dự án' : 'Bật dự án', action: () => mystack.mutate(() => window.api.setSite({ name: site.name, enabled: site.enabled === false }), site.enabled !== false ? `Đã tắt ${site.name}.` : `Đã bật ${site.name}.`) },
       { label: 'Mở trang chi tiết', hint: 'Tab', action: () => mystack.modules.projectDetail?.open(site.name) },
       { label: 'Mở website ↗', action: () => { window.api.projectMarkOpened(site.name); mystack.request(() => window.api.openUrl(url)); } }
     ];
@@ -205,6 +206,7 @@
         const stack = mystack.makeEl('span', 'item-name__stack');
         const link = mystack.makeEl('button', 'item-name__link', site.host);
         link.type = 'button';
+        link.title = site.host;
         link.addEventListener('click', () => mystack.modules.projectDetail?.open(site.name));
         const sub = mystack.makeEl('span', 'item-name__sub', site.type.toUpperCase());
         sub.addEventListener('click', () => {
@@ -253,10 +255,8 @@
         sslCell.append(sw);
 
         const actCell = mystack.makeEl('td', 'data-table__cell data-table__cell--actions');
-        const workBtn = mystack.button('Làm việc', () => openWorkspaceLaunch(site.name), false, 'primary');
+        const workBtn = mystack.button('Làm việc', () => openWorkspaceLaunch(site.name));
         workBtn.classList.add('button--compact');
-        const toggleBtn = mystack.button(isEnabled ? 'Tắt' : 'Bật', () => mystack.mutate(() => window.api.setSite({ name: site.name, enabled: !isEnabled }), isEnabled ? `Đã tắt ${site.name}.` : `Đã bật ${site.name}.`), false, 'quiet');
-        toggleBtn.classList.add('button--compact');
         const webBtn = mystack.button('↗', () => {
           window.api.projectMarkOpened(site.name);
           const u = `${site.https ? 'https://' : 'http://'}${site.host}:${site.https ? data.settings.apacheSslPort : data.settings.apachePort}`;
@@ -268,7 +268,7 @@
         const moreBtn = mystack.button('⋯', () => mystack.dropdown.openForButton(moreBtn, buildSiteMenuItems(site, data)), false, 'quiet');
         moreBtn.classList.add('button--compact');
         moreBtn.setAttribute('aria-label', `Thêm thao tác cho ${site.name}`);
-        actCell.append(workBtn, toggleBtn);
+        actCell.append(workBtn);
         if (isEnabled) actCell.append(webBtn);
         actCell.append(moreBtn);
 
@@ -530,6 +530,13 @@
   }
 
   function init() {
+    document.querySelector('#sites-clear-filters')?.addEventListener('click', () => {
+      document.querySelector('#site-search').value = '';
+      document.querySelector('#site-filter-type').value = 'all';
+      document.querySelector('#site-filter-php').value = 'all';
+      switchScope('all');
+      document.querySelector('#site-search').focus();
+    });
     document.querySelector('#open-www')?.addEventListener('click', () => mystack.request(() => window.api.openPath('www')));
     document.querySelector('#trust-ca')?.addEventListener('click', () => mystack.mutate(() => window.api.trustCA(), 'Đã cài CA tin cậy.'));
     document.querySelector('#restart-apache')?.addEventListener('click', () => mystack.mutate(() => window.api.restart('apache'), 'Đã khởi động lại Apache.'));

@@ -103,10 +103,16 @@ pub fn format_stored_path(www: &Path, directory: &Path) -> String {
 }
 
 pub fn is_nasani_project(dir: &Path) -> bool {
-    if dir.join("config").join("type-photo.php").exists() {
-        return true;
+    let config_dir = dir.join("config");
+    if let Ok(entries) = fs::read_dir(&config_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("type-") && name.ends_with(".php") && entry.path().is_file() {
+                return true;
+            }
+        }
     }
-    let app_cfg = dir.join("config").join("app.php");
+    let app_cfg = config_dir.join("app.php");
     if let Ok(content) = fs::read_to_string(app_cfg) {
         let lower = content.to_ascii_lowercase();
         if lower.contains("nasanicore") || lower.contains("nasani") {

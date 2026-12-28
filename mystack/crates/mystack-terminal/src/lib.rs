@@ -128,6 +128,23 @@ pub fn prepare_terminal(
     let php_exe = php_dir.join("php.exe");
 
     let mut path_entries = Vec::new();
+    let composer_dir = paths.bin.join("composer");
+    let composer_phar = composer_dir.join("composer.phar");
+    let shim_dir = paths.runtime.join("terminal").join(&php_id);
+    if composer_phar.exists() && php_exe.exists() {
+        let _ = fs::create_dir_all(&shim_dir);
+        let php_str = php_exe.display().to_string();
+        let phar_str = composer_phar.display().to_string();
+        let _ = fs::write(
+            shim_dir.join("composer.cmd"),
+            format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", php_str, phar_str),
+        );
+        let _ = fs::write(
+            shim_dir.join("composer.ps1"),
+            format!("& \"{}\" \"{}\" @args\r\n", php_str, phar_str),
+        );
+        path_entries.push(shim_dir.display().to_string());
+    }
     if php_dir.exists() {
         path_entries.push(php_dir.display().to_string());
     }
@@ -135,18 +152,50 @@ pub fn prepare_terminal(
     if node_dir.exists() {
         path_entries.push(node_dir.display().to_string());
     }
-    let composer_dir = paths.bin.join("composer");
     if composer_dir.exists() {
         path_entries.push(composer_dir.display().to_string());
     }
-    let current_path = std::env::var("PATH").unwrap_or_default();
-    if !current_path.is_empty() {
-        path_entries.push(current_path);
+    let mysql_bin = paths.bin.join("mysql").join(&settings.mysql_version).join("bin");
+    if mysql_bin.exists() {
+        path_entries.push(mysql_bin.display().to_string());
     }
+    let mariadb_bin = paths.bin.join("mariadb").join("mariadb11").join("bin");
+    if mariadb_bin.exists() {
+        path_entries.push(mariadb_bin.display().to_string());
+    }
+    let current_path = std::env::var("PATH")
+        .or_else(|_| std::env::var("Path"))
+        .unwrap_or_default();
     let sep = if cfg!(windows) { ";" } else { ":" };
+    let mut seen_paths = std::collections::HashSet::new();
+    let mut deduped = Vec::new();
+    for entry in path_entries
+        .into_iter()
+        .chain(current_path.split(sep).map(|s| s.to_string()))
+    {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = if cfg!(windows) {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.to_string()
+        };
+        if seen_paths.insert(key) {
+            deduped.push(trimmed.to_string());
+        }
+    }
     let mut env = HashMap::new();
-    env.insert("PATH".into(), path_entries.join(sep));
+    env.insert("PATH".into(), deduped.join(sep));
     env.insert("PHPRC".into(), php_dir.display().to_string());
+    env.insert("MYSTACK_SITE".into(), site.name);
+    env.insert("MYSTACK_PHP".into(), php_id.clone());
+    env.insert("MYSTACK_PHP_EXE".into(), php_exe.display().to_string());
+    if composer_phar.exists() {
+        env.insert("MYSTACK_COMPOSER".into(), composer_phar.display().to_string());
+    }
+    env.insert("MYSTACK_TERMINAL".into(), "1".into());
     Ok(PreparedTerminalEnv {
         cwd: PathBuf::from(&site.directory),
         env,

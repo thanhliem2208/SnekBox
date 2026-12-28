@@ -111,6 +111,14 @@ pub async fn clone_database(
                 "ok",
                 "",
             );
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "database",
+                "Nhân bản DB",
+                &format!("{} → {}", source, target),
+                "ok",
+                "",
+            );
             IpcResponse::ok(json!({ "source": source, "target": target, "bytes": bytes }))
         }
         Err(e) => IpcResponse::err(e.to_string()),
@@ -153,6 +161,14 @@ pub async fn export_database(
                 &name,
                 &rel,
                 bytes,
+                "ok",
+                "",
+            );
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "database",
+                "Xuất DB",
+                &name,
                 "ok",
                 "",
             );
@@ -238,6 +254,14 @@ pub async fn replace_domain_execute(
                 "ok",
                 &format!("{} → {}", old_domain, new_domain),
             );
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "database",
+                "Đổi tên miền DB",
+                &name,
+                "ok",
+                &format!("{} → {}", old_domain, new_domain),
+            );
             IpcResponse::ok(res)
         }
         Err(e) => IpcResponse::err(e.to_string()),
@@ -266,10 +290,21 @@ pub async fn backup_database(
             json!({ "operation": "backup", "bytes": bytes }),
         );
     }) {
-        Ok((file, bytes)) => IpcResponse::ok(json!({
-            "file": file.display().to_string(),
-            "bytes": bytes
-        })),
+        Ok((file, bytes)) => {
+            let rel = file.display().to_string();
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "database",
+                "Sao lưu DB",
+                &name,
+                "ok",
+                "",
+            );
+            IpcResponse::ok(json!({
+                "file": rel,
+                "bytes": bytes
+            }))
+        }
         Err(e) => IpcResponse::err(e.to_string()),
     }
 }
@@ -300,7 +335,17 @@ pub async fn restore_database(
             json!({ "operation": "restore", "bytes": bytes, "total": total }),
         );
     }) {
-        Ok(_) => IpcResponse::ok(Some(json!({ "name": name }))),
+        Ok(_) => {
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "database",
+                "Phục hồi DB",
+                &name,
+                "ok",
+                "",
+            );
+            IpcResponse::ok(Some(json!({ "name": name })))
+        }
         Err(e) => IpcResponse::err(e.to_string()),
     }
 }
@@ -338,6 +383,19 @@ pub async fn restore_database_file(
         );
     }) {
         Ok(bytes) => {
+            let fname = sql_file
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            append_db_history(
+                &st.paths.db_history_file(),
+                "restore",
+                &name,
+                &file_path,
+                bytes,
+                "ok",
+                "",
+            );
             let _ = append_activity(
                 &st.paths.activity_file(),
                 "database",
@@ -348,7 +406,7 @@ pub async fn restore_database_file(
             );
             IpcResponse::ok(json!({
                 "name": name,
-                "file": sql_file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                "file": fname,
                 "bytes": bytes,
                 "safetyBackup": safety_file
             }))

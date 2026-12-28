@@ -17,6 +17,7 @@ regex.workspace = true
 zip.workspace = true
 uuid.workspace = true
 tokio-util.workspace = true
+sysinfo.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

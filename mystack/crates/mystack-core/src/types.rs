@@ -175,6 +175,8 @@ impl ServiceManifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<PortValue>,
     pub id: String,
     pub name: String,
     #[serde(rename = "type")]
@@ -395,6 +397,12 @@ pub struct JobRecord {
     pub requires_confirm_to_retry: bool,
     #[serde(default)]
     pub progress: JobProgress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub dedupe_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

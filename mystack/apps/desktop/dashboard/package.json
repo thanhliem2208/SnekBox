@@ -1,0 +1,20 @@
+{
+  "name": "devtool-tauri-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "lucide-react": "1.96.0",
+    "framer-motion": "12.43.0",
+    "@fontsource-variable/inter": "6.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.7",
+    "postcss": "8.5.35",
+    "tailwindcss": "3.4.19"
+  }
+}

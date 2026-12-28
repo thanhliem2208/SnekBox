@@ -74,7 +74,8 @@ impl JobQueueInner {
     }
 
     fn append_log(&self, id: &str, line: &str) {
-        let cleaned = sanitize_secret_text(line);
+        let stamp = Utc::now().format("%H:%M:%S");
+        let cleaned = format!("[{}] {}", stamp, sanitize_secret_text(line));
         let mut guard = self.jobs.lock().unwrap();
         if let Some(job) = guard.iter_mut().find(|j| j.id == id) {
             job.logs.push(cleaned);
@@ -136,6 +137,7 @@ impl JobQueue {
             &Uuid::new_v4().simple().to_string()[..6]
         );
         let token = CancellationToken::new();
+        let now_iso = Utc::now().to_rfc3339();
         let record = JobRecord {
             id: job_id.clone(),
             job_type: spec.job_type,
@@ -145,7 +147,10 @@ impl JobQueue {
             cancellable: spec.cancellable,
             requires_confirm_to_retry: false,
             progress: JobProgress::default(),
-            started_at: Some(Utc::now().to_rfc3339()),
+            created_at: Some(now_iso.clone()),
+            dedupe_key: spec.dedupe_key.clone(),
+            result_summary: None,
+            started_at: Some(now_iso),
             finished_at: None,
             error: None,
             logs: Vec::new(),
@@ -217,6 +222,15 @@ impl JobQueue {
                 dedupe.remove(dedupe_key);
             }
         }
+    }
+
+    pub fn has_running(&self) -> bool {
+        self.inner
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|j| j.status == "running" || j.status == "queued")
     }
 
     pub fn list(&self, limit: usize) -> Vec<JobRecord> {

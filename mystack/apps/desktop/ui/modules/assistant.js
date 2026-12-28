@@ -37,6 +37,7 @@
     if (win) win.hidden = !open;
     if (launcher) launcher.setAttribute('aria-expanded', String(open));
     if (open) document.querySelector('#ai-input')?.focus();
+    else launcher?.focus();
   }
 
   function appendMessage({ role, content, tool = '', confirmData = null }) {
@@ -137,6 +138,12 @@
   }
 
   function init() {
+    document.querySelector('#ai-window')?.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+      }
+    });
     loadHistory();
     loadConfig();
     history.forEach(h => appendMessage({ role: h.role, content: h.content }));

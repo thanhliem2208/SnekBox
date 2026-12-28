@@ -183,13 +183,34 @@ pub async fn stop_all(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<bo
     IpcResponse::ok(true)
 }
 
+fn resolve_log_file(st: &AppState, clean_id: &str) -> PathBuf {
+    if clean_id == "php" {
+        let php_err = st.paths.logs.join("php-error.log");
+        if php_err.exists() {
+            return php_err;
+        }
+        return st.paths.service_log_file("php");
+    }
+    let primary = st.paths.service_log_file(clean_id);
+    let primary_non_empty = fs::metadata(&primary).map(|m| m.len() > 0).unwrap_or(false);
+    if primary_non_empty {
+        return primary;
+    }
+    let fallback = st.paths.logs.join(format!("{}-error.log", clean_id));
+    if fallback.exists() {
+        fallback
+    } else {
+        primary
+    }
+}
+
 #[tauri::command]
 pub fn logs(st: State<'_, AppState>, id: String, count: Option<usize>) -> IpcResponse<Vec<String>> {
     let clean_id = match valid_service_id(&id) {
         Ok(v) => v,
         Err(e) => return IpcResponse::err(e.to_string()),
     };
-    let file = st.paths.service_log_file(&clean_id);
+    let file = resolve_log_file(&st, &clean_id);
     IpcResponse::ok(read_log_tail(&file, count.unwrap_or(100).clamp(1, 500)))
 }
 
@@ -199,7 +220,7 @@ pub fn clear_logs(st: State<'_, AppState>, id: String) -> IpcResponse<bool> {
         Ok(v) => v,
         Err(e) => return IpcResponse::err(e.to_string()),
     };
-    let file = st.paths.service_log_file(&clean_id);
+    let file = resolve_log_file(&st, &clean_id);
     if file.exists() {
         if let Err(e) = fs::write(&file, "") {
             return IpcResponse::err(e.to_string());
@@ -219,6 +240,9 @@ pub async fn install(
         Ok(v) => v,
         Err(e) => return IpcResponse::err(e.to_string()),
     };
+    if st.manager.lock().await.active_count() > 0 {
+        return IpcResponse::err("Hãy dừng tất cả dịch vụ trước khi cài đặt.");
+    }
     if let Err(e) = st.try_begin_busy() {
         return IpcResponse::err(e);
     }
@@ -232,14 +256,28 @@ pub async fn install(
             .cloned()
             .ok_or_else(|| format!("Không tìm thấy manifest cho {}.", clean_id))?;
         let settings = st.settings.read().unwrap().clone();
+        let vars = json!({
+            "root": st.paths.root.display().to_string(),
+            "bin": st.paths.bin.display().to_string(),
+            "data": st.paths.data.display().to_string(),
+            "runtime": st.paths.runtime.display().to_string(),
+            "logs": st.paths.logs.display().to_string(),
+            "www": st.paths.www.display().to_string(),
+            "phpRuntime": svc.id,
+            "mysqlVersion": settings.mysql_version,
+            "apachePort": settings.apache_port,
+            "mysqlPort": settings.mysql_port,
+        });
         let install_dir = svc
             .install_dir
             .as_deref()
-            .map(|d| st.paths.root.join(d))
+            .map(|d| st.paths.root.join(mystack_core::render_template(d, &vars)))
             .unwrap_or_else(|| st.paths.bin.join(&clean_id));
 
-        let is_phar = svc.format.as_deref() == Some("phar") || svc.format.as_deref() == Some("file");
+        let is_phar = svc.format.as_deref() == Some("phar");
+        let is_file = svc.format.as_deref() == Some("file");
         let source_url = url.unwrap_or_default().trim().to_string();
+        let mut post_warning: Option<String> = None;
 
         if is_phar {
             let dl_url = if source_url.is_empty() {
@@ -247,10 +285,41 @@ pub async fn install(
             } else {
                 source_url
             };
-            let dest = install_dir.join("composer.phar");
+            let dest = if install_dir.extension().map(|e| e.eq_ignore_ascii_case("phar")).unwrap_or(false) {
+                install_dir.clone()
+            } else {
+                install_dir.join("composer.phar")
+            };
             let app_clone = app.clone();
             let id_clone = clean_id.clone();
             install_phar(&dl_url, &dest, move |bytes, total| {
+                let _ = app_clone.emit(
+                    "progress",
+                    InstallProgressEvent {
+                        id: id_clone.clone(),
+                        stage: "download".into(),
+                        bytes,
+                        total,
+                    },
+                );
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        } else if is_file {
+            let dl_url = if source_url.is_empty() {
+                svc.download_url.clone().unwrap_or_default()
+            } else {
+                source_url
+            };
+            if install_dir.exists() {
+                return Err(format!("Tệp đích đã tồn tại: {}", install_dir.display()));
+            }
+            if let Some(parent) = install_dir.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let app_clone = app.clone();
+            let id_clone = clean_id.clone();
+            download_archive(&dl_url, &install_dir, move |bytes, total| {
                 let _ = app_clone.emit(
                     "progress",
                     InstallProgressEvent {
@@ -309,26 +378,30 @@ pub async fn install(
                 .check
                 .as_ref()
                 .map(|c| {
-                    vec![PathBuf::from(c)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| c.clone())]
+                    let rendered = mystack_core::render_template(c, &vars);
+                    let rel = if let Some(ref raw_dir) = svc.install_dir {
+                        let rendered_dir = mystack_core::render_template(raw_dir, &vars)
+                            .trim_end_matches('/')
+                            .to_string();
+                        rendered
+                            .strip_prefix(&format!("{}/", rendered_dir))
+                            .map(|s| s.to_string())
+                    } else {
+                        None
+                    };
+                    vec![rel.unwrap_or_else(|| {
+                        PathBuf::from(&rendered)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or(rendered)
+                    })]
                 })
                 .unwrap_or_default();
             install_zip(&archive_path, &install_dir, svc.zip_root.as_deref(), &checks)
                 .map_err(|e| e.to_string())?;
-            let vars = json!({
-                "root": st.paths.root.display().to_string(),
-                "bin": st.paths.bin.display().to_string(),
-                "data": st.paths.data.display().to_string(),
-                "runtime": st.paths.runtime.display().to_string(),
-                "logs": st.paths.logs.display().to_string(),
-                "www": st.paths.www.display().to_string(),
-                "phpRuntime": svc.id,
-                "apachePort": settings.apache_port,
-                "mysqlPort": settings.mysql_port,
-            });
-            let _ = apply_post_install(&svc, &st.paths, &vars).await;
+            if let Err(err) = apply_post_install(&svc, &st.paths, &vars).await {
+                post_warning = Some(err.to_string());
+            }
         }
 
         let _ = app.emit(
@@ -348,7 +421,11 @@ pub async fn install(
             "ok",
             "",
         );
-        Ok(json!({ "installed": true, "id": clean_id }))
+        let mut out = json!({ "installed": true, "id": clean_id });
+        if let Some(warn) = post_warning {
+            out["warning"] = Value::String(warn);
+        }
+        Ok(out)
     }
     .await;
 

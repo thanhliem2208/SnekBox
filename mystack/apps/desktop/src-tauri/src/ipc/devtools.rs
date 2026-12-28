@@ -14,7 +14,7 @@ use mystack_git::{
 };
 use mystack_services::{hosts_block, is_service_installed, sync_hosts, trust_ca};
 use mystack_storage::{
-    create_site, load_sites, logger::read_log_tail, set_site, storage_overview,
+    append_activity, create_site, load_sites, logger::read_log_tail, set_site, storage_overview,
 };
 use mystack_terminal::{load_terminal_commands, save_terminal_commands, TerminalCommandsStore};
 use serde_json::{json, Value};
@@ -166,11 +166,24 @@ pub fn git_commit(
         Ok(s) => s,
         Err(e) => return IpcResponse::err(e),
     };
-    IpcResponse::from_result(commit_changes(
+    match commit_changes(
         &PathBuf::from(&site.directory),
         &message,
         &files.unwrap_or_default(),
-    ))
+    ) {
+        Ok(val) => {
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "git",
+                "Git commit",
+                &name,
+                "ok",
+                "",
+            );
+            IpcResponse::ok(val)
+        }
+        Err(e) => IpcResponse::err(e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -205,6 +218,7 @@ pub fn git_log(st: State<'_, AppState>, name: String, limit: Option<usize>) -> I
 
 #[tauri::command]
 pub fn git_clone(
+    app: AppHandle,
     st: State<'_, AppState>,
     url: String,
     folder_name: String,
@@ -223,7 +237,21 @@ pub fn git_clone(
     if clean.is_empty() {
         return IpcResponse::err("Tên thư mục không hợp lệ.");
     }
-    IpcResponse::from_result(clone_repo(&url, &st.paths.www.join(clean)))
+    match clone_repo(&url, &st.paths.www.join(&clean)) {
+        Ok(val) => {
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "git",
+                "Clone repository",
+                &clean,
+                "ok",
+                "",
+            );
+            st.emit_status(&app);
+            IpcResponse::ok(val)
+        }
+        Err(e) => IpcResponse::err(e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -236,10 +264,12 @@ pub fn git_gitignore(
         Ok(s) => s,
         Err(e) => return IpcResponse::err(e),
     };
-    IpcResponse::from_result(create_gitignore(
-        &PathBuf::from(&site.directory),
-        preset.as_deref().unwrap_or(&site.site_type),
-    ))
+    let eff_preset = preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&site.site_type);
+    IpcResponse::from_result(create_gitignore(&PathBuf::from(&site.directory), eff_preset))
 }
 
 #[tauri::command]

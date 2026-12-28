@@ -1,53 +1,17 @@
 {
   "name": "snekbox",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Portable local development environment manager",
-  "main": "main.js",
+  "description": "Portable local development environment manager built with Rust and Tauri 2",
   "scripts": {
-    "start": "electron .",
-    "test": "node --test",
-    "keygen": "node scripts/gen-vip-key.js",
-    "dist": "electron-builder --win",
-    "dist:fast": "electron-builder --win --config.compression=store"
-  },
-  "devDependencies": {
-    "electron": "^35.0.0",
-    "electron-builder": "^26.0.0"
+    "preview": "node scripts/preview-ui.js",
+    "start": "cargo run --manifest-path mystack/Cargo.toml -p mystack-desktop",
+    "test": "node --test scripts/ui-theme.test.js mystack/apps/desktop/dashboard/helpers.test.mjs",
+    "test:rust": "cargo test --manifest-path mystack/Cargo.toml --workspace",
+    "build:dashboard": "npm --prefix mystack/apps/desktop/dashboard run build",
+    "build": "cargo build --manifest-path mystack/Cargo.toml --release -p mystack-desktop -p mystack-cli"
   },
   "engines": {
     "node": ">=20"
-  },
-  "build": {
-    "appId": "com.mystack.local",
-    "productName": "SnekBox",
-    "asar": true,
-    "compression": "normal",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "main.js",
-      "preload.js",
-      "core/**/*",
-      "services/**/*",
-      "templates/**/*",
-      "ui/**/*",
-      "assets/**/*",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "portable",
-          "arch": ["x64"]
-        }
-      ],
-      "icon": "assets/icon.ico"
-    },
-    "portable": {
-      "artifactName": "SnekBox-${version}-portable.exe",
-      "requestExecutionLevel": "user"
-    }
   }
 }

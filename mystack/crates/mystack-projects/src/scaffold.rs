@@ -145,6 +145,18 @@ pub fn list_sql_samples(sql_samples_dir: &Path) -> Vec<Value> {
 
 pub fn list_sources(www: &Path, toolv2_dir: &Path, sql_samples_dir: &Path) -> Value {
     let mut folders = Vec::new();
+    let push_folder = |folders: &mut Vec<Value>, id: String, label: String, full: PathBuf| {
+        if has_project_marker(&full) {
+            folders.push(json!({
+                "id": id,
+                "label": label,
+                "path": full.display().to_string(),
+                "hasVendor": full.join("vendor").exists(),
+                "hasNodeModules": full.join("node_modules").exists(),
+                "hasEnv": full.join(".env").exists() || full.join(".env.example").exists()
+            }));
+        }
+    };
     if www.exists() {
         if let Ok(entries) = fs::read_dir(www) {
             for entry in entries.flatten() {
@@ -158,18 +170,39 @@ pub fn list_sources(www: &Path, toolv2_dir: &Path, sql_samples_dir: &Path) -> Va
                 }
                 let full = entry.path();
                 if has_project_marker(&full) {
-                    folders.push(json!({
-                        "id": name,
-                        "label": name,
-                        "path": full.display().to_string(),
-                        "hasVendor": full.join("vendor").exists(),
-                        "hasNodeModules": full.join("node_modules").exists(),
-                        "hasEnv": full.join(".env").exists() || full.join(".env.example").exists()
-                    }));
+                    push_folder(&mut folders, name.clone(), name, full);
+                } else if let Ok(children) = fs::read_dir(&full) {
+                    for child in children.flatten() {
+                        let Ok(cft) = child.file_type() else { continue };
+                        if !cft.is_dir() {
+                            continue;
+                        }
+                        let cname = child.file_name().to_string_lossy().into_owned();
+                        if cname.starts_with('.') || IGNORED_PARENTS.contains(&cname.to_ascii_lowercase().as_str()) {
+                            continue;
+                        }
+                        let rel = format!("{}/{}", name, cname);
+                        push_folder(&mut folders, rel.clone(), rel, child.path());
+                    }
                 }
             }
         }
     }
+    let priority_rank = |label: &str| -> u8 {
+        let low = label.to_ascii_lowercase();
+        if low.contains("nasani_85v2") {
+            0
+        } else if low.contains("nasani_85") {
+            1
+        } else {
+            2
+        }
+    };
+    folders.sort_by(|a, b| {
+        let al = a["label"].as_str().unwrap_or("");
+        let bl = b["label"].as_str().unwrap_or("");
+        priority_rank(al).cmp(&priority_rank(bl)).then_with(|| al.cmp(bl))
+    });
     let mut zips = Vec::new();
     if toolv2_dir.exists() {
         if let Ok(entries) = fs::read_dir(toolv2_dir) {
@@ -184,6 +217,11 @@ pub fn list_sources(www: &Path, toolv2_dir: &Path, sql_samples_dir: &Path) -> Va
             }
         }
     }
+    zips.sort_by(|a, b| {
+        let an = a["name"].as_str().unwrap_or("");
+        let bn = b["name"].as_str().unwrap_or("");
+        priority_rank(an).cmp(&priority_rank(bn)).then_with(|| an.cmp(bn))
+    });
     let sql_samples = list_sql_samples(sql_samples_dir);
     let default_sql = sql_samples
         .first()
@@ -220,7 +258,32 @@ pub fn read_env_template(source_dir: &str) -> String {
     "ENVIRONMENT=dev\nCACHE_CSS=false\nCACHE_JS=false\nRANDOMKEY=\nSITE_PATH=/\nAPP_URL=\"http://localhost${SITE_PATH}\"\nAPP_TIMEZONE=Asia/Ho_Chi_Minh\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=\nDB_USERNAME=root\nDB_PASSWORD=\n".into()
 }
 
+pub fn normalize_env_vars(vars: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (k, v) in vars {
+        let mapped = match k.as_str() {
+            "randomKey" => "RANDOMKEY",
+            "sitePath" => "SITE_PATH",
+            "appUrl" => "APP_URL",
+            "dbHost" => "DB_HOST",
+            "dbPort" => "DB_PORT",
+            "dbDatabase" => "DB_DATABASE",
+            "dbUsername" => "DB_USERNAME",
+            "dbPassword" => "DB_PASSWORD",
+            other => other,
+        };
+        let val = if mapped == "APP_URL" && !v.starts_with('"') && !v.is_empty() {
+            format!("\"{}\"", v.trim_matches('"'))
+        } else {
+            v.clone()
+        };
+        out.insert(mapped.to_string(), val);
+    }
+    out
+}
+
 pub fn render_env(template: &str, vars: &HashMap<String, String>) -> String {
+    let normalized = normalize_env_vars(vars);
     let mut out_lines = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for line in template.lines() {
@@ -228,7 +291,7 @@ pub fn render_env(template: &str, vars: &HashMap<String, String>) -> String {
         if let Some((k, _)) = trimmed.split_once('=') {
             let key = k.trim();
             if !key.starts_with('#') {
-                if let Some(val) = vars.get(key) {
+                if let Some(val) = normalized.get(key) {
                     seen.insert(key.to_string());
                     out_lines.push(format!("{}={}", key, val));
                     continue;
@@ -237,7 +300,7 @@ pub fn render_env(template: &str, vars: &HashMap<String, String>) -> String {
         }
         out_lines.push(line.to_string());
     }
-    for (k, v) in vars {
+    for (k, v) in &normalized {
         if !seen.contains(k) {
             out_lines.push(format!("{}={}", k, v));
         }
@@ -245,13 +308,53 @@ pub fn render_env(template: &str, vars: &HashMap<String, String>) -> String {
     format!("{}\n", out_lines.join("\n"))
 }
 
+pub fn compute_db_name(parent: &str, folder: &str) -> String {
+    let raw = if parent.trim().is_empty() {
+        folder.to_string()
+    } else {
+        format!("{}_{}", parent.trim(), folder)
+    };
+    let clean: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = clean.trim_matches('_').to_string();
+    trimmed.chars().take(60).collect()
+}
+
+fn find_single_root(dir: &Path) -> PathBuf {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return dir.to_path_buf();
+    };
+    let mut files = 0usize;
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        if let Ok(ft) = entry.file_type() {
+            if ft.is_file() {
+                files += 1;
+            } else if ft.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    if files == 0 && dirs.len() == 1 {
+        dirs.remove(0)
+    } else {
+        dir.to_path_buf()
+    }
+}
+
 pub fn copy_folder(src: &Path, dst: &Path, skip_cache: bool) -> Result<()> {
     fs::create_dir_all(dst)?;
-    let skip_names = ["caches", "compiled", "thumbs", "node_modules"];
+    let skip_names = ["caches", "compiled", "thumbs", "node_modules", "vendor"];
+    let empty_dirs = ["caches", "compiled"];
+    let junction_dirs = ["node_modules", "vendor"];
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if skip_cache && skip_names.contains(&name.to_ascii_lowercase().as_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower == ".git" {
             continue;
         }
         let ft = entry.file_type()?;
@@ -261,6 +364,25 @@ pub fn copy_folder(src: &Path, dst: &Path, skip_cache: bool) -> Result<()> {
         let from = entry.path();
         let to = dst.join(&name);
         if ft.is_dir() {
+            if skip_cache && skip_names.contains(&lower.as_str()) {
+                if empty_dirs.contains(&lower.as_str()) {
+                    let _ = fs::create_dir_all(&to);
+                } else if junction_dirs.contains(&lower.as_str()) {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = std::process::Command::new("cmd.exe")
+                            .args([
+                                "/C",
+                                "mklink",
+                                "/J",
+                                &to.display().to_string(),
+                                &from.display().to_string(),
+                            ])
+                            .output();
+                    }
+                }
+                continue;
+            }
             copy_folder(&from, &to, skip_cache)?;
         } else if ft.is_file() {
             fs::copy(&from, &to)?;
@@ -311,70 +433,119 @@ where
         fs::remove_dir_all(&dest_dir)?;
     }
 
-    on_progress(json!({ "stage": "source", "label": "Đang chuẩn bị mã nguồn…", "percent": 20 }));
-    match source_type {
-        "zip" => {
-            if source_path.trim().is_empty() {
-                return Err(MyStackError::Validation("Chưa chọn file ZIP nguồn.".into()));
-            }
-            extract_zip_safe(Path::new(source_path), &dest_dir)?;
-        }
-        "git" => {
-            clone_repo(git_url, &dest_dir)?;
-        }
-        _ => {
-            if !source_path.trim().is_empty() {
-                let src = Path::new(source_path);
-                if !src.exists() {
-                    return Err(MyStackError::NotFound("Không tìm thấy thư mục nguồn.".into()));
+    let mut created_dest = false;
+    let mut created_db = false;
+    let mut env_content = String::new();
+
+    let run_res = (|| -> Result<()> {
+        on_progress(json!({ "stage": "source", "label": "Đang chuẩn bị mã nguồn…", "percent": 20 }));
+        match source_type {
+            "zip" => {
+                if source_path.trim().is_empty() {
+                    return Err(MyStackError::Validation("Chưa chọn file ZIP nguồn.".into()));
                 }
-                copy_folder(src, &dest_dir, speed_mode != "full")?;
-            } else {
-                fs::create_dir_all(&dest_dir)?;
-                fs::write(
-                    dest_dir.join("index.php"),
-                    format!("<?php\necho '<h1>{}</h1><p>PHP ' . PHP_VERSION . '</p>';\n", site_name),
-                )?;
+                let staging = tmp_dir.join(format!("zip-{}", Local::now().timestamp_millis()));
+                let _ = fs::create_dir_all(&staging);
+                let ex_res = (|| -> Result<()> {
+                    extract_zip_safe(Path::new(source_path), &staging)?;
+                    let root = find_single_root(&staging);
+                    copy_folder(&root, &dest_dir, false)?;
+                    Ok(())
+                })();
+                let _ = fs::remove_dir_all(&staging);
+                ex_res?;
+                created_dest = true;
+            }
+            "git" => {
+                clone_repo(git_url, &dest_dir)?;
+                created_dest = true;
+            }
+            _ => {
+                if !source_path.trim().is_empty() {
+                    let src = Path::new(source_path);
+                    if !src.exists() {
+                        return Err(MyStackError::NotFound("Không tìm thấy thư mục nguồn.".into()));
+                    }
+                    copy_folder(src, &dest_dir, speed_mode != "full")?;
+                } else {
+                    fs::create_dir_all(&dest_dir)?;
+                    fs::write(
+                        dest_dir.join("index.php"),
+                        format!("<?php\necho '<h1>{}</h1><p>PHP ' . PHP_VERSION . '</p>';\n", site_name),
+                    )?;
+                }
+                created_dest = true;
             }
         }
-    }
 
-    on_progress(json!({ "stage": "env", "label": "Đang tạo file .env…", "percent": 55 }));
-    let tpl = read_env_template(&dest_dir.display().to_string());
-    let mut merged_env = env_vars.clone();
-    merged_env.entry("RANDOMKEY".into()).or_insert_with(random_key);
-    if !db_name.is_empty() {
-        merged_env.entry("DB_DATABASE".into()).or_insert_with(|| db_name.to_string());
-    }
-    fs::write(dest_dir.join(".env"), render_env(&tpl, &merged_env))?;
-
-    if db_mode != "none" && !db_name.trim().is_empty() {
-        on_progress(json!({ "stage": "database", "label": "Đang khởi tạo database…", "percent": 75 }));
-        let client = db_client.ok_or_else(|| {
-            MyStackError::Service("Máy chủ database chưa chạy để tạo database.".into())
-        })?;
-        if overwrite_db {
-            client.recreate(db_name)?;
+        on_progress(json!({ "stage": "env", "label": "Đang tạo file .env…", "percent": 55 }));
+        let tpl_source = if source_type == "folder" && !source_path.trim().is_empty() {
+            source_path.to_string()
         } else {
-            client.create(db_name)?;
+            dest_dir.display().to_string()
+        };
+        let tpl = read_env_template(&tpl_source);
+        let mut merged_env = normalize_env_vars(env_vars);
+        merged_env.entry("RANDOMKEY".into()).or_insert_with(random_key);
+        if !db_name.is_empty() {
+            merged_env
+                .entry("DB_DATABASE".into())
+                .or_insert_with(|| db_name.to_string());
         }
-        match db_mode {
-            "sample" if !sql_file.trim().is_empty() => {
-                client.restore(db_name, Path::new(sql_file), |_, _| {})?;
+        env_content = render_env(&tpl, &merged_env);
+        fs::write(dest_dir.join(".env"), &env_content)?;
+
+        if db_mode != "none" && !db_name.trim().is_empty() {
+            on_progress(json!({ "stage": "database", "label": "Đang khởi tạo database…", "percent": 75 }));
+            let client = db_client.ok_or_else(|| {
+                MyStackError::Service("Máy chủ database chưa chạy để tạo database.".into())
+            })?;
+            if overwrite_db || overwrite {
+                client.recreate(db_name)?;
+            } else {
+                client.create(db_name)?;
             }
-            "clone" if !clone_from_db.trim().is_empty() => {
-                client.clone_database(clone_from_db, db_name, tmp_dir, |_, _, _| {})?;
+            created_db = true;
+            match db_mode {
+                "sample" if !sql_file.trim().is_empty() => {
+                    client.restore(db_name, Path::new(sql_file), |_, _| {})?;
+                }
+                "clone" if !clone_from_db.trim().is_empty() => {
+                    client.clone_database(clone_from_db, db_name, tmp_dir, |_, _, _| {})?;
+                }
+                _ => {}
             }
-            _ => {}
         }
+        Ok(())
+    })();
+
+    if let Err(err) = run_res {
+        if created_dest && dest_dir.exists() {
+            let _ = fs::remove_dir_all(&dest_dir);
+        }
+        if created_db && !db_name.trim().is_empty() {
+            if let Some(client) = db_client {
+                let _ = client.drop(db_name, db_name);
+            }
+        }
+        return Err(err);
     }
 
+    let relative_path = if parent_clean.is_empty() {
+        folder.clone()
+    } else {
+        format!("{}/{}", parent_clean, folder)
+    };
     on_progress(json!({ "stage": "done", "label": "Hoàn tất khởi tạo dự án.", "percent": 100 }));
     Ok(json!({
         "siteName": site_name,
+        "projectName": project_name,
         "folder": folder,
         "parent": parent_clean,
+        "relativePath": relative_path,
         "destDir": dest_dir.display().to_string(),
-        "dbName": db_name
+        "dbName": db_name,
+        "dbMode": db_mode,
+        "envContent": env_content
     }))
 }

@@ -68,22 +68,51 @@ pub fn normalize_site_name(value: &str) -> String {
 }
 
 pub fn sanitize_secret_text(input: &str) -> String {
+    static PEM_KEY: OnceLock<Regex> = OnceLock::new();
     static URL_CREDS: OnceLock<Regex> = OnceLock::new();
+    static AUTH_BEARER: OnceLock<Regex> = OnceLock::new();
+    static CLI_PASS: OnceLock<Regex> = OnceLock::new();
+    static ACCESS_DENIED: OnceLock<Regex> = OnceLock::new();
     static KV_SECRET: OnceLock<Regex> = OnceLock::new();
     static FTP_PASS: OnceLock<Regex> = OnceLock::new();
+    static TOKEN_PREFIX: OnceLock<Regex> = OnceLock::new();
     static VIP_KEY: OnceLock<Regex> = OnceLock::new();
 
-    let url_re = URL_CREDS.get_or_init(|| Regex::new(r"(?i)(https?|ftp|sftp|mysql)://[^:/@\s]+:[^@\s]+@").unwrap());
+    let pem_re = PEM_KEY.get_or_init(|| {
+        Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----").unwrap()
+    });
+    let url_re = URL_CREDS.get_or_init(|| {
+        Regex::new(r"(?i)(https?|ftp|ftps|sftp|mysql|mariadb)://[^:/@\s]+:[^@\s]+@").unwrap()
+    });
+    let auth_re = AUTH_BEARER.get_or_init(|| {
+        Regex::new(r"(?i)(Authorization\s*:\s*Bearer\s+)\S+").unwrap()
+    });
+    let cli_re = CLI_PASS.get_or_init(|| {
+        Regex::new(r#"(?i)(--password(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s]+)"#).unwrap()
+    });
+    let denied_re = ACCESS_DENIED.get_or_init(|| {
+        Regex::new(r"(?i)(Access denied for user\s+)'[^']*'").unwrap()
+    });
     let kv_re = KV_SECRET.get_or_init(|| {
-        Regex::new(r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|vipkey)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap()
+        Regex::new(r#"(?i)(['"]?\b(?:password|passwd|pwd|secret|token|api[_-]?key|vipkey|db_password|db_pass|remote_db_pass|mysql_pwd|ftp_pass|db_user|db_username)\b['"]?\s*(?:=>|[:=])\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap()
     });
     let pass_re = FTP_PASS.get_or_init(|| Regex::new(r"(?im)\bPASS\s+\S+").unwrap());
-    let vip_re = VIP_KEY.get_or_init(|| Regex::new(r"\bMYSTACK-[A-Z0-9]{2,16}-[A-F0-9]{12}\b").unwrap());
+    let tok_re = TOKEN_PREFIX.get_or_init(|| {
+        Regex::new(r"\b(?:AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z_\-]{20,}|ghp_[0-9A-Za-z]{20,})\b").unwrap()
+    });
+    let vip_re = VIP_KEY.get_or_init(|| {
+        Regex::new(r"\bMYSTACK-[A-Z0-9]{2,16}-[A-F0-9]{12}\b").unwrap()
+    });
 
-    let s1 = url_re.replace_all(input, "${1}://[REDACTED]@");
-    let s2 = kv_re.replace_all(&s1, "${1}${2}[REDACTED]");
-    let s3 = pass_re.replace_all(&s2, "PASS [REDACTED]");
-    vip_re.replace_all(&s3, "[REDACTED_VIP_KEY]").into_owned()
+    let s0 = pem_re.replace_all(input, "[REDACTED_PRIVATE_KEY]");
+    let s1 = url_re.replace_all(&s0, "${1}://[REDACTED]@");
+    let s2 = auth_re.replace_all(&s1, "${1}[REDACTED]");
+    let s3 = cli_re.replace_all(&s2, "${1}[REDACTED]");
+    let s4 = denied_re.replace_all(&s3, "${1}'[REDACTED]'");
+    let s5 = kv_re.replace_all(&s4, "${1}[REDACTED]");
+    let s6 = pass_re.replace_all(&s5, "PASS [REDACTED]");
+    let s7 = tok_re.replace_all(&s6, "[REDACTED_TOKEN]");
+    vip_re.replace_all(&s7, "[REDACTED_VIP_KEY]").into_owned()
 }
 
 #[cfg(test)]

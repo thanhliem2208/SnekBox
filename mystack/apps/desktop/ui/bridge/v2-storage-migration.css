@@ -181,24 +181,3 @@
   margin: 0;
   font-size: clamp(12px, 0.95vw, 13px);
 }
-
-@media (max-width: 768px) {
-  .v2-storage-summary {
-    grid-template-columns: 1fr;
-  }
-
-  .v2-cleanup-item {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .v2-mig-field-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .v2-ws-banner {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}

@@ -1,6 +1,6 @@
 # MyStack 2.0 (Rust + Tauri 2)
 
-Phiên bản nâng cấp toàn diện của MyStack theo `../docs/PLAN-RUST-TAURI.md`, đặt tách biệt trong thư mục `mystack/` để giữ nguyên bản Electron gốc.
+Phiên bản Rust/Tauri hiện tại của SnekBox, triển khai theo `../docs/PLAN-RUST-TAURI.md`. Bản Electron gốc đã được gỡ; chỉnh sửa giao diện trực tiếp trong `apps/desktop/ui/`.
 
 ## Phạm vi đã triển khai (G0–G5 + CLI)
 
@@ -36,12 +36,11 @@ Phiên bản nâng cấp toàn diện của MyStack theo `../docs/PLAN-RUST-TAUR
   - `mystack nasani inspect <site> | validate <site> [db_name] | clear-thumbs <site>`
 - **UI Bridge & script**:
   - `apps/desktop/ui/bridge/tauri-api.js`: 0 stub còn lại, 100% khớp `preload.js` + 9 API v2.
-  - `scripts/sync-ui.ps1`, `scripts/benchmark-ram.ps1`.
+  - `scripts/benchmark-ram.ps1`.
 
 ## Lệnh build (khi máy đã cài Rust + MSVC Build Tools)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\sync-ui.ps1
 cargo test --workspace
 cargo build --release -p mystack-desktop
 cargo build --release -p mystack-cli

@@ -11,7 +11,6 @@ use mystack_storage::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Command;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -174,19 +173,7 @@ pub fn open_site(app: AppHandle, st: State<'_, AppState>, name: String) -> IpcRe
     let Some(site) = list.into_iter().find(|s| s.name == name) else {
         return IpcResponse::err(format!("Không tìm thấy site \"{}\".", name));
     };
-    let use_https = settings.https_all_sites || site.https;
-    let scheme = if use_https { "https" } else { "http" };
-    let port = if use_https {
-        settings.apache_ssl_port
-    } else {
-        settings.apache_port
-    };
-    let url = if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-        format!("{}://{}/", scheme, site.host)
-    } else {
-        format!("{}://{}:{}/", scheme, site.host, port)
-    };
-    match app.opener().open_url(url, None::<&str>) {
+    match app.opener().open_path(&site.directory, None::<&str>) {
         Ok(()) => IpcResponse::ok(true),
         Err(e) => IpcResponse::err(e.to_string()),
     }
@@ -202,44 +189,22 @@ pub fn open_editor(st: State<'_, AppState>, name: String) -> IpcResponse<bool> {
     let Some(site) = list.into_iter().find(|s| s.name == name) else {
         return IpcResponse::err(format!("Không tìm thấy site \"{}\".", name));
     };
-    let cmd_bin = match settings.default_editor.as_str() {
-        "custom" if !settings.custom_editor_path.trim().is_empty() => {
-            settings.custom_editor_path.clone()
-        }
-        "cursor" => "cursor".into(),
-        "windsurf" => "windsurf".into(),
-        "phpstorm" => "phpstorm64.exe".into(),
-        _ => "code".into(),
-    };
-    let res = Command::new(&cmd_bin).arg(&site.directory).spawn();
-    match res {
-        Ok(_) => IpcResponse::ok(true),
-        Err(e) => IpcResponse::err(format!("Không mở được editor '{}': {}", cmd_bin, e)),
-    }
+    IpcResponse::from_result(mystack_projects::open_in_editor(
+        &PathBuf::from(&site.directory),
+        &settings,
+    ))
 }
 
 #[tauri::command]
 pub fn open_terminal(st: State<'_, AppState>, name: String) -> IpcResponse<bool> {
     let settings = st.settings.read().unwrap().clone();
-    let list = match load_sites(&st.paths, &settings) {
-        Ok(l) => l,
-        Err(e) => return IpcResponse::err(e.to_string()),
-    };
-    let Some(site) = list.into_iter().find(|s| s.name == name) else {
-        return IpcResponse::err(format!("Không tìm thấy site \"{}\".", name));
-    };
-    #[cfg(target_os = "windows")]
-    let res = Command::new("cmd.exe")
-        .args(["/c", "start", "cmd.exe", "/K", &format!("cd /d \"{}\"", site.directory)])
-        .spawn();
-    #[cfg(not(target_os = "windows"))]
-    let res = Command::new("sh")
-        .args(["-c", &format!("cd '{}'", site.directory)])
-        .spawn();
-    match res {
-        Ok(_) => IpcResponse::ok(true),
-        Err(e) => IpcResponse::err(e.to_string()),
-    }
+    let by_id = st.registry.read().unwrap().by_id_map();
+    IpcResponse::from_result(mystack_terminal::open_external_terminal(
+        &st.paths,
+        &settings,
+        &by_id,
+        &name,
+    ))
 }
 
 #[tauri::command]

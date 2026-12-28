@@ -12,7 +12,10 @@ use mystack_projects::{
     run_composer_command, save_preset, save_workspace_prefs, scaffold_project, write_project_env,
     ProjectPreset, WorkspacePrefs,
 };
-use mystack_services::{prepare_certificates, set_php_extension, write_vhosts};
+use mystack_services::{
+    ensure_apache_deps, get_port_conflicts, is_service_installed, prepare_certificates,
+    set_php_extension, write_vhosts,
+};
 use mystack_storage::{
     append_activity, apply_https, clear_site_cache, load_sites, safe_dir_size, set_site,
 };
@@ -264,6 +267,17 @@ pub async fn project_clone(
         value.get("speedMode").and_then(|v| v.as_str()).unwrap_or("turbo"),
         client.as_ref(),
     );
+    if let Ok(ref v) = res {
+        let target = v["siteName"].as_str().unwrap_or("");
+        let _ = append_activity(
+            &st.paths.activity_file(),
+            "project",
+            "Nhân bản dự án",
+            target,
+            "ok",
+            "",
+        );
+    }
     st.emit_status(&app);
     IpcResponse::from_result(res)
 }
@@ -287,6 +301,17 @@ pub async fn project_rename(
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
     );
+    if let Ok(ref v) = res {
+        let target = v["newName"].as_str().unwrap_or("");
+        let _ = append_activity(
+            &st.paths.activity_file(),
+            "project",
+            "Đổi tên dự án",
+            target,
+            "ok",
+            "",
+        );
+    }
     st.emit_status(&app);
     IpcResponse::from_result(res)
 }
@@ -377,6 +402,21 @@ pub fn project_bulk_action(
             Err(e) => results.push(json!({ "name": name, "ok": false, "error": e })),
         }
     }
+    if matches!(action, "enable" | "disable" | "setPhp") {
+        if let Ok(list) = load_sites(&st.paths, &settings) {
+            let with_https = apply_https(list, &settings);
+            let _ = prepare_certificates(&st.paths, &with_https);
+            let _ = write_vhosts(&st.paths, &settings, &by_id, None);
+        }
+    }
+    let _ = append_activity(
+        &st.paths.activity_file(),
+        "project",
+        &format!("Thao tác hàng loạt ({})", action),
+        &format!("{} dự án", names.len()),
+        "ok",
+        "",
+    );
     st.emit_status(&app);
     IpcResponse::ok(results)
 }
@@ -393,7 +433,11 @@ pub fn project_php_env_inspect(st: State<'_, AppState>, name: String) -> IpcResp
 }
 
 #[tauri::command]
-pub fn project_php_env_enable_ext(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn project_php_env_enable_ext(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    value: Value,
+) -> IpcResponse<Value> {
     if value.get("confirmed").and_then(|v| v.as_bool()) != Some(true) {
         return IpcResponse::err("Cần xác nhận trước khi sửa file php.ini dùng chung.");
     }
@@ -409,15 +453,33 @@ pub fn project_php_env_enable_ext(st: State<'_, AppState>, value: Value) -> IpcR
         .get("phpId")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or(&site.php);
+        .unwrap_or(&site.php)
+        .to_string();
     let php_dir = by_id
-        .get(php_id)
+        .get(&php_id)
         .and_then(|m| m.install_dir.as_deref())
         .map(|d| st.paths.root.join(d))
-        .unwrap_or_else(|| st.paths.bin.join("php").join(php_id));
+        .unwrap_or_else(|| st.paths.bin.join("php").join(&php_id));
     if let Err(e) = set_php_extension(&php_dir, ext, true) {
         return IpcResponse::err(e.to_string());
     }
+    let mut mgr = st.manager.lock().await;
+    if mgr.state("apache") == ServiceState::Running {
+        let _ = mgr.restart("apache", &settings).await;
+        drop(mgr);
+        st.track_active_processes();
+        st.emit_status(&app);
+    } else {
+        drop(mgr);
+    }
+    let _ = append_activity(
+        &st.paths.activity_file(),
+        "php",
+        "Bật extension PHP",
+        &format!("{}: {}", php_id, ext),
+        "ok",
+        "",
+    );
     IpcResponse::from_result(inspect_site_php_environment(&st.paths, &settings, &by_id, &site))
 }
 
@@ -455,15 +517,39 @@ pub async fn project_workspace_start(
     value: Value,
 ) -> IpcResponse<Value> {
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let site = match find_site(&st, name) {
+    let mut site = match find_site(&st, name) {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(e),
     };
+    if let Err(e) = st.try_begin_busy() {
+        return IpcResponse::err(e);
+    }
     let settings = st.settings.read().unwrap().clone();
-    let prefs: WorkspacePrefs = value
-        .get("prefs")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_else(|| get_site_workspace_prefs(&st.paths.workspace_prefs_file(), name));
+    let registry = st.registry.read().unwrap().clone();
+    let by_id = registry.by_id_map();
+
+    let save_as_default = value
+        .get("saveAsDefault")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let skip_env_check = value
+        .get("skipEnvCheck")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let prefs: WorkspacePrefs = if let Some(raw_prefs) = value.get("prefs") {
+        save_workspace_prefs(
+            &st.paths.workspace_prefs_file(),
+            name,
+            raw_prefs,
+            save_as_default,
+        )
+        .unwrap_or_else(|_| {
+            serde_json::from_value(raw_prefs.clone()).unwrap_or_default()
+        })
+    } else {
+        get_site_workspace_prefs(&st.paths.workspace_prefs_file(), name)
+    };
 
     let req_session_id = value
         .get("sessionId")
@@ -482,6 +568,8 @@ pub async fn project_workspace_start(
     session.status = "running".into();
     session.failed_step = None;
     session.error = None;
+    session.steps.clear();
+    session.ui_actions.clear();
 
     let use_https = settings.https_all_sites || site.https;
     let scheme = if use_https { "https" } else { "http" };
@@ -496,76 +584,196 @@ pub async fn project_workspace_start(
         format!("{}://{}:{}", scheme, site.host, port)
     };
 
-    let mut steps: Vec<(&str, bool)> = Vec::new();
-    steps.push(("start_database", prefs.start_database));
-    steps.push(("open_editor", prefs.open_editor));
-    steps.push(("open_url", prefs.open_url));
-    steps.push(("open_admin", prefs.open_admin));
-    steps.push((
-        "open_terminal",
-        prefs.open_terminal && prefs.terminal_mode == "external",
-    ));
+    let db_id = settings.database_server.clone();
+    let apache_installed = by_id
+        .get("apache")
+        .map(|m| is_service_installed(m, &settings, &st.paths.root))
+        .unwrap_or(false);
+    let db_installed = by_id
+        .get(&db_id)
+        .map(|m| is_service_installed(m, &settings, &st.paths.root))
+        .unwrap_or(false);
+
+    let plan: Vec<(&str, &str, bool)> = vec![
+        ("env_check", "Kiểm tra môi trường PHP", !skip_env_check),
+        ("site_enable", "Bật dự án & vhost", !site.enabled),
+        ("service_apache", "Khởi động Apache", apache_installed),
+        (
+            "start_database",
+            "Khởi động Database",
+            prefs.start_database && !site.db_name.is_empty() && db_installed,
+        ),
+        ("open_editor", "Mở Editor", prefs.open_editor),
+        ("open_terminal", "Mở Terminal", prefs.open_terminal),
+        ("open_url", "Mở Website", prefs.open_url),
+        (
+            "open_admin",
+            "Mở trang quản trị",
+            prefs.open_admin && !site.admin_path.trim().is_empty(),
+        ),
+    ];
 
     let mut failed = false;
-    for (step, enabled) in steps {
-        if !enabled || session.completed_steps.iter().any(|s| s == step) {
+    for (step_id, label, enabled) in plan {
+        if !enabled {
             continue;
         }
-        let step_res: Result<(), String> = match step {
-            "start_database" => {
-                let db_id = settings.database_server.clone();
-                let mut mgr = st.manager.lock().await;
-                if mgr.state(&db_id) == ServiceState::Running {
-                    Ok(())
+        if session.completed_steps.iter().any(|s| s == step_id) {
+            session.steps.push(json!({
+                "id": step_id,
+                "label": label,
+                "status": "done",
+                "detail": "Đã hoàn tất trước đó",
+                "error": "",
+                "remediation": Value::Null
+            }));
+            continue;
+        }
+        let step_res: Result<(String, Value), (String, Value)> = match step_id {
+            "env_check" => match inspect_site_php_environment(&st.paths, &settings, &by_id, &site) {
+                Ok(report) => {
+                    session.env_report = Some(report.clone());
+                    if report["ok"].as_bool() == Some(true) {
+                        Ok(("Tương thích".into(), Value::Null))
+                    } else {
+                        let count = report["issues"]
+                            .as_array()
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        Err((
+                            format!("Phát hiện {} vấn đề môi trường PHP.", count),
+                            json!({ "type": "php_env", "envReport": report }),
+                        ))
+                    }
+                }
+                Err(e) => Err((e.to_string(), Value::Null)),
+            },
+            "site_enable" => {
+                let patch = json!({ "name": site.name, "enabled": true });
+                match set_site(&st.paths, &settings, &by_id, &patch) {
+                    Ok(list) => {
+                        let with_https = apply_https(list, &settings);
+                        let _ = prepare_certificates(&st.paths, &with_https)
+                            .and_then(|certs| write_vhosts(&st.paths, &settings, &by_id, Some(&certs)));
+                        site.enabled = true;
+                        Ok(("Đã bật".into(), Value::Null))
+                    }
+                    Err(e) => Err((e.to_string(), Value::Null)),
+                }
+            }
+            "service_apache" => {
+                let already_running = st.manager.lock().await.state("apache") == ServiceState::Running;
+                if already_running {
+                    Ok(("Đang chạy".into(), Value::Null))
+                } else if let Err(e) = ensure_apache_deps(&st.paths, &settings, &registry) {
+                    Err((e.to_string(), Value::Null))
                 } else {
-                    mgr.start(&db_id, &settings)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
+                    let mut mgr = st.manager.lock().await;
+                    match mgr.start("apache", &settings).await {
+                        Ok(_) => {
+                            drop(mgr);
+                            st.track_active_processes();
+                            st.emit_status(&app);
+                            Ok(("Đã khởi động".into(), Value::Null))
+                        }
+                        Err(e) => {
+                            drop(mgr);
+                            let busy_ports = get_port_conflicts(&[
+                                settings.apache_port,
+                                settings.apache_ssl_port,
+                            ]);
+                            Err((
+                                e.to_string(),
+                                json!({ "busyPorts": busy_ports }),
+                            ))
+                        }
+                    }
+                }
+            }
+            "start_database" => {
+                let already_running = st.manager.lock().await.state(&db_id) == ServiceState::Running;
+                if already_running {
+                    Ok(("Đang chạy".into(), Value::Null))
+                } else {
+                    let mut mgr = st.manager.lock().await;
+                    match mgr.start(&db_id, &settings).await {
+                        Ok(_) => {
+                            drop(mgr);
+                            st.track_active_processes();
+                            st.emit_status(&app);
+                            Ok(("Đã khởi động".into(), Value::Null))
+                        }
+                        Err(e) => {
+                            drop(mgr);
+                            let busy_ports = get_port_conflicts(&[settings.mysql_port]);
+                            Err((
+                                e.to_string(),
+                                json!({ "busyPorts": busy_ports }),
+                            ))
+                        }
+                    }
                 }
             }
             "open_editor" => open_in_editor(&PathBuf::from(&site.directory), &settings)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
+                .map(|_| ("Đã mở".into(), Value::Null))
+                .map_err(|e| (e.to_string(), Value::Null)),
+            "open_terminal" => {
+                if prefs.terminal_mode == "external" {
+                    mystack_terminal::open_external_terminal(&st.paths, &settings, &by_id, &site.name)
+                        .map(|_| ("Đã mở ngoài".into(), Value::Null))
+                        .map_err(|e| (e.to_string(), Value::Null))
+                } else {
+                    session.ui_actions.push(json!({
+                        "type": "open_integrated_terminal",
+                        "siteName": site.name,
+                        "phpId": site.php
+                    }));
+                    Ok(("Mở terminal tích hợp".into(), Value::Null))
+                }
+            }
             "open_url" => app
                 .opener()
                 .open_url(format!("{}/", base_url), None::<&str>)
-                .map_err(|e| e.to_string()),
-            "open_admin" => app
-                .opener()
-                .open_url(format!("{}/admin", base_url), None::<&str>)
-                .map_err(|e| e.to_string()),
-            "open_terminal" => {
-                #[cfg(target_os = "windows")]
-                let r = std::process::Command::new("cmd.exe")
-                    .args([
-                        "/c",
-                        "start",
-                        "cmd.exe",
-                        "/K",
-                        &format!("cd /d \"{}\"", site.directory),
-                    ])
-                    .spawn();
-                #[cfg(not(target_os = "windows"))]
-                let r = std::process::Command::new("sh")
-                    .args(["-c", &format!("cd '{}'", site.directory)])
-                    .spawn();
-                r.map(|_| ()).map_err(|e| e.to_string())
+                .map(|_| ("Đã mở".into(), Value::Null))
+                .map_err(|e| (e.to_string(), Value::Null)),
+            "open_admin" => {
+                let admin_path = if site.admin_path.starts_with('/') {
+                    site.admin_path.clone()
+                } else {
+                    format!("/{}", site.admin_path)
+                };
+                app.opener()
+                    .open_url(format!("{}{}", base_url, admin_path), None::<&str>)
+                    .map(|_| ("Đã mở".into(), Value::Null))
+                    .map_err(|e| (e.to_string(), Value::Null))
             }
-            _ => Ok(()),
+            _ => Ok(("Xong".into(), Value::Null)),
         };
+
         match step_res {
-            Ok(()) => {
-                session.completed_steps.push(step.to_string());
-                if step == "start_database" {
-                    st.track_active_processes();
-                    st.emit_status(&app);
-                }
+            Ok((detail, remediation)) => {
+                session.completed_steps.push(step_id.to_string());
+                session.steps.push(json!({
+                    "id": step_id,
+                    "label": label,
+                    "status": "done",
+                    "detail": detail,
+                    "error": "",
+                    "remediation": remediation
+                }));
             }
-            Err(err) => {
+            Err((err, remediation)) => {
                 session.status = "failed".into();
-                session.failed_step = Some(step.to_string());
-                session.error = Some(err);
+                session.failed_step = Some(step_id.to_string());
+                session.error = Some(err.clone());
+                session.steps.push(json!({
+                    "id": step_id,
+                    "label": label,
+                    "status": "failed",
+                    "detail": "Lỗi",
+                    "error": err,
+                    "remediation": remediation
+                }));
                 failed = true;
                 break;
             }
@@ -574,7 +782,24 @@ pub async fn project_workspace_start(
 
     if !failed {
         session.status = "done".into();
+        let _ = set_site(
+            &st.paths,
+            &settings,
+            &by_id,
+            &json!({ "name": site.name, "lastOpenedAt": chrono::Utc::now().to_rfc3339() }),
+        );
+        let _ = append_activity(
+            &st.paths.activity_file(),
+            "workspace",
+            "Mở không gian làm việc",
+            &site.name,
+            "ok",
+            "",
+        );
+        st.emit_status(&app);
     }
+
+    st.end_busy();
     let out = serde_json::to_value(&session).unwrap_or_else(|_| json!({ "status": session.status }));
     st.launch_sessions
         .lock()
@@ -611,18 +836,25 @@ pub fn project_logs_snapshot(st: State<'_, AppState>, name: String) -> IpcRespon
 pub fn project_logs_read(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mode = value.get("mode").and_then(|v| v.as_str()).unwrap_or("recent");
-    let site = match find_site(&st, name) {
-        Ok(s) => s,
-        Err(e) => return IpcResponse::err(e),
+    let settings = st.settings.read().unwrap().clone();
+    let all_sites = load_sites(&st.paths, &settings).unwrap_or_default();
+    let Some(site) = all_sites.iter().find(|s| s.name == name) else {
+        return IpcResponse::err(format!("Không tìm thấy dự án \"{}\".", name));
     };
     let cursors = value
         .get("cursors")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
-    IpcResponse::from_result(analyze_project_logs(&st.paths, &site, cursors.as_ref(), mode))
+    IpcResponse::from_result(analyze_project_logs(
+        &st.paths,
+        site,
+        &all_sites,
+        cursors.as_ref(),
+        mode,
+    ))
 }
 
 #[tauri::command]
-pub fn project_logs_open_location(st: State<'_, AppState>, value: Value) -> IpcResponse<bool> {
+pub fn project_logs_open_location(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let file_path = value.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
     let line = value.get("line").and_then(|v| v.as_u64()).unwrap_or(1) as u32;

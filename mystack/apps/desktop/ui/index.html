@@ -6,9 +6,10 @@
   <meta class="document__meta" http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'">
   <link class="document__icon" rel="icon" type="image/png" href="assets/brand.png">
   <title class="document__title">SnekBox 2.0 (Rust + Tauri)</title>
+  <link class="document__style" rel="stylesheet" href="assets/dashboard-utilities.css">
   <link class="document__style" rel="stylesheet" href="style.css">
-  <link class="document__style" rel="stylesheet" href="media.css">
   <link class="document__style" rel="stylesheet" href="bridge/v2-storage-migration.css">
+  <link class="document__style" rel="stylesheet" href="media.css">
 </head>
 <body class="workspace" data-sidebar="expanded">
   <div class="window-drag" aria-hidden="true"></div>
@@ -24,7 +25,7 @@
       <button class="sidebar__collapse-btn" id="sidebar-collapse-btn" type="button" aria-expanded="true" title="Thu gọn sidebar">«</button>
     </div>
 
-    <nav class="navigation" aria-label="Điều hướng chính">
+    <nav class="navigation" id="main-navigation" aria-label="Điều hướng chính">
       <div class="nav-group" id="nav-pinned-group" hidden>
         <div class="nav-group__list" id="nav-pinned-list"></div>
       </div>
@@ -174,6 +175,8 @@
 
   <main class="dashboard">
     <div class="topbar">
+      <div class="dt-toolbar-slot" id="devtool-toolbar"></div>
+      <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-label="Mở menu điều hướng" aria-controls="main-navigation" aria-expanded="false">☰</button>
       <div class="topbar__status">
         <span class="pulse-dot" id="topbar-dot" aria-hidden="true"></span>
         <span class="topbar__text" id="topbar-status">Đang tải trạng thái hệ thống…</span>
@@ -187,6 +190,7 @@
           <span class="command-trigger__text">Tìm nhanh…</span>
           <kbd class="kbd">Ctrl K</kbd>
         </button>
+        <div class="dt-toolbar-action-slot" id="devtool-toolbar-action"></div>
         <button class="theme-toggle" id="theme-toggle-btn" type="button" title="Đổi giao diện Sáng / Tối">☀</button>
         <button class="topbar__pill" id="topbar-alerts" type="button" hidden>
           <span class="topbar__warn-dot" aria-hidden="true"></span>
@@ -199,20 +203,8 @@
     <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
 
     <section class="tab-view tab-view--active" id="view-dashboard" aria-labelledby="title-dashboard">
-      <header class="dash-header">
-        <div class="dash-header__left">
-          <h1 class="page-header__title" id="title-dashboard">Dashboard</h1>
-          <span class="tag-badge tag-badge--accent" id="dash-php-default">PHP</span>
-        </div>
-        <div class="page-header__actions">
-          <button class="button button--compact" id="dash-toggle-all" type="button">▶ Chạy tất cả</button>
-          <button class="button button--primary button--compact" id="dash-create-project" type="button">+ Dự án</button>
-          <button class="button button--quiet button--compact" id="dash-refresh-btn" type="button" title="Làm mới">↻</button>
-        </div>
-      </header>
-
-      <div class="dash-services" id="dash-service-strip"></div>
-
+      <div class="devtool-root" id="devtool-dashboard"></div>
+      <details class="dt-details"><summary class="dt-details__label">Tài nguyên hệ thống và lối tắt</summary>
       <div class="kpi-grid" id="dash-kpi-grid">
         <article class="metric-card">
           <div class="metric-card__head">
@@ -309,11 +301,12 @@
         </button>
       </nav>
 
+      </details>
       <div class="dash-main">
         <section class="panel dash-projects-panel" aria-labelledby="dash-recent-title">
           <header class="panel__header">
             <div class="panel__heading">
-              <h2 class="panel__title" id="dash-recent-title">Dự án</h2>
+              <h2 class="panel__title" id="dash-recent-title">Dự án gần đây</h2>
               <span class="panel__count" id="dash-projects-count">0</span>
             </div>
             <button class="button button--quiet button--compact" type="button" id="dash-view-all-sites">Tất cả →</button>
@@ -523,6 +516,7 @@
         </div>
         <div class="bk-empty" id="sites-no-match" role="status" hidden>
           <span class="bk-empty__text">Không có dự án phù hợp</span>
+          <button class="button button--compact" id="sites-clear-filters" type="button">Xóa bộ lọc</button>
         </div>
       </section>
     </section>
@@ -1305,13 +1299,15 @@
               </header>
               <div class="set-card__body set-fields">
                 <label class="form-field" for="ui-theme">
-                  <span class="form-field__label">Theme</span>
+                  <span class="form-field__label">Giao diện</span>
                   <select class="field field--compact" id="ui-theme" name="theme">
-                    <option class="field__option" value="dark">Dark Mode</option>
-                    <option class="field__option" value="light">Light Mode</option>
+                    <option class="field__option" value="dark">Tối</option>
+                    <option class="field__option" value="light">Sáng</option>
                     <option class="field__option" value="system">Theo hệ thống</option>
                   </select>
+                  <span class="form-field__hint">Xem trước ngay. Chọn Lưu cài đặt để giữ giao diện này.</span>
                 </label>
+                <button class="button button--quiet button--compact" id="cancel-theme-preview" type="button">Hoàn nguyên giao diện</button>
                 <label class="form-field" for="default-editor">
                   <span class="form-field__label">Editor</span>
                   <select class="field field--compact" id="default-editor" name="defaultEditor">
@@ -2774,11 +2770,13 @@
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
   <script class="document__script" src="bridge/tauri-api.js"></script>
+  <script class="document__script" src="bridge/preview-api.js"></script>
   <script class="document__script" src="components/store.js"></script>
   <script class="document__script" src="components/toast.js"></script>
   <script class="document__script" src="components/modal.js"></script>
   <script class="document__script" src="components/dropdown.js"></script>
   <script class="document__script" src="components/progress.js"></script>
+  <script class="document__script" src="assets/dashboard.js"></script>
   <script class="document__script" src="modules/dashboard.js"></script>
   <script class="document__script" src="modules/services.js"></script>
   <script class="document__script" src="modules/projects.js"></script>

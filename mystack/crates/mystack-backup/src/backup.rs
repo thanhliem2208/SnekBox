@@ -1,8 +1,8 @@
 use chrono::Utc;
 use mystack_config::Settings;
-use mystack_core::{MyStackError, Result, ServiceManifest, SiteRecord};
-use mystack_database::DatabaseClient;
-use mystack_storage::{set_site, write_json_atomic, WorkspacePaths};
+use mystack_core::{normalize_site_name, MyStackError, Result, ServiceManifest, SiteRecord};
+use mystack_database::{backup_filename, DatabaseClient};
+use mystack_storage::{load_sites, set_site, write_json_atomic, WorkspacePaths};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,6 +12,8 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Instant;
+use sysinfo::Disks;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -30,11 +32,42 @@ pub struct BackupEntry {
     pub size_bytes: u64,
     pub sha256: String,
     pub database: String,
+    #[serde(default)]
+    pub db_name: String,
+    #[serde(default)]
+    pub db_file: String,
     pub note: String,
     pub created_at: String,
     pub file_count: usize,
     #[serde(default)]
+    pub junctions: Vec<Value>,
+    #[serde(default)]
     pub verified: bool,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub full_path: String,
+}
+
+fn check_free_disk(target: &Path, min_bytes: u64) -> Result<()> {
+    let disks = Disks::new_with_refreshed_list();
+    let lower = target.to_string_lossy().to_ascii_lowercase();
+    let chosen = disks
+        .iter()
+        .filter(|d| {
+            let mount = d.mount_point().to_string_lossy().to_ascii_lowercase();
+            lower.starts_with(&mount)
+        })
+        .max_by_key(|d| d.mount_point().as_os_str().len());
+    if let Some(d) = chosen {
+        if d.available_space() < min_bytes {
+            return Err(MyStackError::Storage(format!(
+                "Không đủ dung lượng ổ đĩa trống (cần tối thiểu {} MB).",
+                min_bytes / (1024 * 1024)
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -84,9 +117,27 @@ pub fn list_backups(paths: &WorkspacePaths) -> Vec<BackupEntry> {
     if !reg.exists() {
         return Vec::new();
     }
+    let dir = paths.backup_projects_dir();
     fs::read_to_string(reg)
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<BackupEntry>>(&s).ok())
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|mut e| {
+                    let full = dir.join(&e.file);
+                    e.exists = full.exists();
+                    e.full_path = full.display().to_string();
+                    if e.db_name.is_empty() && !e.database.is_empty() {
+                        e.db_name = e.database.clone();
+                    }
+                    if e.db_file.is_empty() && !e.database.is_empty() {
+                        e.db_file = "database.sql".into();
+                    }
+                    e
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -183,6 +234,7 @@ where
     );
     let backups_dir = paths.backup_projects_dir();
     fs::create_dir_all(&backups_dir)?;
+    check_free_disk(&backups_dir, 200 * 1024 * 1024)?;
     let zip_name = format!("{}-{}-{}.zip", site.name, btype, Utc::now().format("%Y%m%d-%H%M%S"));
     let zip_path = backups_dir.join(&zip_name);
     let part_path = backups_dir.join(format!("{}.part", zip_name));
@@ -225,8 +277,11 @@ where
         let manifest = json!({
             "id": id,
             "project": site.name,
+            "projectDir": site.directory,
             "type": btype,
-            "database": site.db_name,
+            "database": if needs_db { site.db_name.as_str() } else { "" },
+            "dbName": if needs_db { site.db_name.as_str() } else { "" },
+            "dbFile": if needs_db { "database.sql" } else { "" },
             "note": note,
             "createdAt": Utc::now().to_rfc3339(),
             "fileCount": file_count,
@@ -269,10 +324,23 @@ where
             } else {
                 String::new()
             },
+            db_name: if needs_db {
+                site.db_name.clone()
+            } else {
+                String::new()
+            },
+            db_file: if needs_db {
+                "database.sql".into()
+            } else {
+                String::new()
+            },
             note: note.to_string(),
             created_at: Utc::now().to_rfc3339(),
             file_count,
+            junctions,
             verified: true,
+            exists: true,
+            full_path: zip_path.display().to_string(),
         };
 
         let mut list = list_backups(paths);
@@ -281,7 +349,7 @@ where
         let mut proj_count = 0usize;
         let mut keep = Vec::new();
         for item in list {
-            if item.project == site.name && item.backup_type == entry.backup_type {
+            if item.project == site.name {
                 proj_count += 1;
                 if proj_count > cap {
                     let old_file = backups_dir.join(&item.file);
@@ -353,6 +421,7 @@ pub fn test_restore_backup<F>(
 where
     F: FnMut(Value),
 {
+    let started = Instant::now();
     let entry = list_backups(paths)
         .into_iter()
         .find(|b| b.id == backup_id)
@@ -360,18 +429,38 @@ where
     let zip_path = paths.backup_projects_dir().join(&entry.file);
     let verify = verify_zip_path(&zip_path, &entry.sha256);
     if verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(MyStackError::Storage(
-            verify["reason"].as_str().unwrap_or("Backup hỏng.").into(),
-        ));
+        let reason = verify["reason"]
+            .as_str()
+            .unwrap_or("Backup hỏng.")
+            .to_string();
+        return Ok(json!({
+            "ok": false,
+            "project": entry.project,
+            "sha256Ok": false,
+            "fileCount": 0,
+            "sampleFiles": [],
+            "dbChecked": false,
+            "tableCount": 0,
+            "sampleTables": [],
+            "cleanedUp": true,
+            "errors": [reason],
+            "warnings": [],
+            "durationMs": started.elapsed().as_millis() as u64
+        }));
     }
 
     let tmp_dir = paths.job_tmp_dir(&format!("test-restore-{}", Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_dir)?;
     let mut table_count = 0usize;
     let mut file_count = 0usize;
+    let mut sample_files: Vec<Value> = Vec::new();
+    let mut sample_tables: Vec<Value> = Vec::new();
+    let mut db_checked = false;
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let temp_db = format!("mystack_test_{}", Utc::now().timestamp_millis() % 1_000_000);
 
-    let res = (|| -> Result<Value> {
+    let extract_res = (|| -> Result<()> {
         on_progress(json!({ "stage": "extract", "label": "Đang giải nén thử…", "percent": 40 }));
         let mut archive = ZipArchive::new(File::open(&zip_path)?)
             .map_err(|e| MyStackError::Storage(e.to_string()))?;
@@ -382,7 +471,8 @@ where
             let Some(rel) = item.enclosed_name() else {
                 return Err(MyStackError::Security("Phát hiện đường dẫn nguy hiểm trong ZIP.".into()));
             };
-            let out = tmp_dir.join(rel);
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let out = tmp_dir.join(&rel);
             if item.is_dir() {
                 fs::create_dir_all(&out)?;
             } else {
@@ -391,11 +481,32 @@ where
                 }
                 let mut f = File::create(&out)?;
                 std::io::copy(&mut item, &mut f)?;
-                file_count += 1;
+                if rel_str.starts_with("source/") {
+                    file_count += 1;
+                    if sample_files.len() < 5 {
+                        let size = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                        let hash = sha256_file(&out).unwrap_or_default();
+                        let prefix = if hash.len() >= 12 { &hash[..12] } else { &hash };
+                        sample_files.push(json!({
+                            "path": rel_str.strip_prefix("source/").unwrap_or(&rel_str),
+                            "size": size,
+                            "sha256Prefix": prefix
+                        }));
+                    }
+                }
             }
         }
 
-        let sql_path = tmp_dir.join("database.sql");
+        let manifest: Value = fs::read_to_string(tmp_dir.join("backup-manifest.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        let db_file_name = manifest
+            .get("dbFile")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("database.sql");
+        let sql_path = tmp_dir.join(db_file_name);
         if sql_path.exists() {
             if let Some(client) = db_client {
                 on_progress(json!({ "stage": "database", "label": "Đang import thử SQL…", "percent": 75 }));
@@ -403,32 +514,50 @@ where
                 sanitize_sql_for_temp_restore(&sql_path, &clean_sql)?;
                 client.create(&temp_db)?;
                 let import_res = client.restore(&temp_db, &clean_sql, |_, _| {});
-                let tables = if import_res.is_ok() {
-                    client.tables(&temp_db).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                if import_res.is_ok() {
+                    db_checked = true;
+                    let tables = client.tables(&temp_db).unwrap_or_default();
+                    table_count = tables.len();
+                    for tbl in tables.iter().take(5) {
+                        let row_count = client
+                            .execute_query(&temp_db, &format!("SELECT COUNT(*) FROM `{}`", tbl), false, 1)
+                            .ok()
+                            .and_then(|q| q.rows.first().and_then(|r| r.first()).and_then(|v| v.parse::<u64>().ok()))
+                            .unwrap_or(0);
+                        sample_tables.push(json!({ "table": tbl, "rowCount": row_count }));
+                    }
+                }
                 let _ = client.drop(&temp_db, &temp_db);
                 import_res?;
-                table_count = tables.len();
             } else if require_db {
-                return Err(MyStackError::Service(
-                    "Cần khởi động máy chủ database để kiểm thử phục hồi SQL.".into(),
-                ));
+                errors.push("Cần khởi động máy chủ database để kiểm thử phục hồi SQL.".into());
+            } else {
+                warnings.push("Bỏ qua kiểm thử SQL vì máy chủ database chưa chạy.".into());
             }
         }
-
-        on_progress(json!({ "stage": "done", "label": "Kiểm thử phục hồi thành công.", "percent": 100 }));
-        Ok(json!({
-            "ok": true,
-            "project": entry.project,
-            "fileCount": file_count,
-            "tableCount": table_count
-        }))
+        Ok(())
     })();
 
+    if let Err(err) = extract_res {
+        errors.push(err.to_string());
+    }
     let _ = fs::remove_dir_all(&tmp_dir);
-    res
+    let cleaned_up = !tmp_dir.exists();
+    on_progress(json!({ "stage": "done", "label": "Hoàn tất kiểm thử phục hồi.", "percent": 100 }));
+    Ok(json!({
+        "ok": errors.is_empty(),
+        "project": entry.project,
+        "sha256Ok": true,
+        "fileCount": file_count,
+        "sampleFiles": sample_files,
+        "dbChecked": db_checked,
+        "tableCount": table_count,
+        "sampleTables": sample_tables,
+        "cleanedUp": cleaned_up,
+        "errors": errors,
+        "warnings": warnings,
+        "durationMs": started.elapsed().as_millis() as u64
+    }))
 }
 
 pub fn restore_backup(
@@ -438,6 +567,7 @@ pub fn restore_backup(
     backup_id: &str,
     target_mode: &str,
     target_name: &str,
+    backup_before_overwrite: bool,
     db_client: Option<&DatabaseClient>,
 ) -> Result<Value> {
     let entry = list_backups(paths)
@@ -452,12 +582,17 @@ pub fn restore_backup(
         ));
     }
 
-    let proj_name = if target_mode == "clone" && !target_name.trim().is_empty() {
-        target_name.trim().to_string()
+    let is_new = matches!(target_mode, "new" | "clone");
+    let proj_name = if is_new {
+        let cleaned = normalize_site_name(target_name);
+        if cleaned.is_empty() {
+            return Err(MyStackError::Validation("Tên dự án mới không hợp lệ.".into()));
+        }
+        cleaned
     } else {
         entry.project.clone()
     };
-    let dest_dir = paths.www.join(&proj_name);
+
     let tmp_dir = paths.job_tmp_dir(&format!("restore-{}", Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_dir)?;
 
@@ -483,40 +618,116 @@ pub fn restore_backup(
             }
         }
 
+        let manifest: Value = fs::read_to_string(tmp_dir.join("backup-manifest.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        let dest_dir = if is_new {
+            let p = paths.www.join(&proj_name);
+            if p.exists() {
+                return Err(MyStackError::Conflict("Thư mục dự án mới đã tồn tại.".into()));
+            }
+            p
+        } else {
+            load_sites(paths, settings)
+                .ok()
+                .and_then(|list| list.into_iter().find(|s| s.name == entry.project))
+                .map(|s| PathBuf::from(s.directory))
+                .or_else(|| {
+                    manifest
+                        .get("projectDir")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| paths.www.join(&proj_name))
+        };
+
         let src_dir = tmp_dir.join("source");
         if src_dir.exists() {
             fs::create_dir_all(&dest_dir)?;
             copy_dir_all(&src_dir, &dest_dir)?;
         }
 
-        let sql_path = tmp_dir.join("database.sql");
+        #[cfg(target_os = "windows")]
+        if let Some(juncs) = manifest.get("junctions").and_then(|v| v.as_array()) {
+            for j in juncs {
+                let rel = j.get("rel").and_then(|v| v.as_str()).unwrap_or("");
+                let target = j.get("target").and_then(|v| v.as_str()).unwrap_or("");
+                if !rel.is_empty() && !target.is_empty() {
+                    let link_path = dest_dir.join(rel);
+                    let target_path = PathBuf::from(target);
+                    if !link_path.exists() && target_path.exists() {
+                        if let Some(parent) = link_path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let _ = std::process::Command::new("cmd.exe")
+                            .args([
+                                "/C",
+                                "mklink",
+                                "/J",
+                                &link_path.display().to_string(),
+                                &target_path.display().to_string(),
+                            ])
+                            .output();
+                    }
+                }
+            }
+        }
+
+        let db_file_name = manifest
+            .get("dbFile")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("database.sql");
+        let sql_path = tmp_dir.join(db_file_name);
+        let mut db_target = String::new();
+        let mut safety_backup = String::new();
         if sql_path.exists() && !entry.database.is_empty() {
             if let Some(client) = db_client {
-                let db_target = if target_mode == "clone" && !target_name.trim().is_empty() {
+                db_target = if is_new {
                     format!("{}_restored", proj_name.replace('-', "_"))
                 } else {
                     entry.database.clone()
                 };
+                if !is_new && backup_before_overwrite && client.exists(&db_target).unwrap_or(false) {
+                    if let Ok(fname) = backup_filename(&db_target) {
+                        let safety_path = paths
+                            .backup_database_dir()
+                            .join(format!("pre-restore-{}", fname));
+                        if let Ok((saved, _)) = client.backup(&db_target, &safety_path, |_| {}) {
+                            safety_backup = saved.display().to_string();
+                        }
+                    }
+                }
                 if !client.exists(&db_target).unwrap_or(false) {
                     client.create(&db_target)?;
                 }
-                client.restore(&db_target, &sql_path, |_, _| {})?;
+                let import_sql = if is_new {
+                    let clean_sql = tmp_dir.join("restore-clean.sql");
+                    sanitize_sql_for_temp_restore(&sql_path, &clean_sql)?;
+                    clean_sql
+                } else {
+                    sql_path.clone()
+                };
+                client.restore(&db_target, &import_sql, |_, _| {})?;
             }
         }
 
-        if target_mode == "clone" {
-            let _ = set_site(
-                paths,
-                settings,
-                services,
-                &json!({ "name": proj_name, "enabled": false }),
-            );
+        if is_new {
+            let mut patch = json!({ "name": proj_name, "enabled": false });
+            if !db_target.is_empty() {
+                patch["dbName"] = Value::String(db_target.clone());
+            }
+            let _ = set_site(paths, settings, services, &patch);
         }
 
         Ok(json!({
             "ok": true,
             "project": proj_name,
-            "directory": dest_dir.display().to_string()
+            "directory": dest_dir.display().to_string(),
+            "database": db_target,
+            "safetyBackup": safety_backup
         }))
     })();
 
