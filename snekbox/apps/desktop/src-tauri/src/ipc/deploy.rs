@@ -112,15 +112,15 @@ pub fn deploy_compare(st: State<'_, AppState>, value: Value) -> IpcResponse<Valu
 }
 
 #[tauri::command]
-pub async fn deploy_compare_live(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn deploy_compare_live(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let dir = value.get("projectDir").and_then(|v| v.as_str()).unwrap_or("");
     let ftp_cfg = value.get("ftpConfig").cloned().unwrap_or(json!({}));
     let opts = value.get("options").cloned().unwrap_or(json!({}));
     let profile_id = value.get("profileId").and_then(|v| v.as_str()).unwrap_or("");
-    IpcResponse::from_result(
+    Ok(IpcResponse::from_result(
         inspect_remote_changes(
             &PathBuf::from(dir),
             &ftp_cfg,
@@ -129,22 +129,22 @@ pub async fn deploy_compare_live(st: State<'_, AppState>, value: Value) -> IpcRe
             &st.paths.deploy_baselines_dir(),
         )
         .await,
-    )
+    ))
 }
 
 #[tauri::command]
 pub async fn deploy_inspect_conflicts(
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let dir = value.get("projectDir").and_then(|v| v.as_str()).unwrap_or("");
     let ftp_cfg = value.get("ftpConfig").cloned().unwrap_or(json!({}));
     let opts = value.get("options").cloned().unwrap_or(json!({}));
     let profile_id = value.get("profileId").and_then(|v| v.as_str()).unwrap_or("");
-    IpcResponse::from_result(
+    Ok(IpcResponse::from_result(
         inspect_deploy_conflicts_live(
             &PathBuf::from(dir),
             &ftp_cfg,
@@ -153,7 +153,7 @@ pub async fn deploy_inspect_conflicts(
             &st.paths.deploy_baselines_dir(),
         )
         .await,
-    )
+    ))
 }
 
 #[tauri::command]
@@ -197,13 +197,13 @@ pub fn deploy_rollback_preview(st: State<'_, AppState>, value: Value) -> IpcResp
 }
 
 #[tauri::command]
-pub async fn deploy_rollback(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn deploy_rollback(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let deploy_id = value.get("deployId").and_then(|v| v.as_str()).unwrap_or("");
     let ftp_cfg = value.get("ftpConfig").cloned().unwrap_or(json!({}));
-    IpcResponse::from_result(
+    Ok(IpcResponse::from_result(
         rollback_deploy(
             deploy_id,
             &ftp_cfg,
@@ -211,12 +211,12 @@ pub async fn deploy_rollback(st: State<'_, AppState>, value: Value) -> IpcRespon
             &st.paths.deploy_baselines_dir(),
         )
         .await,
-    )
+    ))
 }
 
 #[tauri::command]
-pub async fn deploy_verify_url(url: String) -> IpcResponse<Value> {
-    IpcResponse::from_result(verify_deployed_url(&url).await)
+pub async fn deploy_verify_url(url: String) -> Result<IpcResponse<Value>, String> {
+    Ok(IpcResponse::from_result(verify_deployed_url(&url).await))
 }
 
 #[tauri::command]
@@ -239,21 +239,21 @@ pub fn deploy_abort(st: State<'_, AppState>) -> IpcResponse<Value> {
 }
 
 #[tauri::command]
-pub async fn deploy_test(st: State<'_, AppState>, ftp_config: Value) -> IpcResponse<Value> {
+pub async fn deploy_test(st: State<'_, AppState>, ftp_config: Value) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
-    IpcResponse::from_result(test_ftp_connection(&ftp_config).await)
+    Ok(IpcResponse::from_result(test_ftp_connection(&ftp_config).await))
 }
 
 #[tauri::command]
-pub async fn deploy_check_remote_db(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn deploy_check_remote_db(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let ftp_cfg = value.get("ftpConfig").cloned().unwrap_or(json!({}));
     let db_cfg = value.get("dbConfig");
-    IpcResponse::from_result(check_remote_database(&ftp_cfg, db_cfg).await)
+    Ok(IpcResponse::from_result(check_remote_database(&ftp_cfg, db_cfg).await))
 }
 
 #[tauri::command]
@@ -261,24 +261,24 @@ pub async fn deploy_remote_list(
     st: State<'_, AppState>,
     ftp_config: Value,
     remote_dir: Option<String>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
-    IpcResponse::from_result(
+    Ok(IpcResponse::from_result(
         list_remote_directory(&ftp_config, remote_dir.as_deref().unwrap_or("/")).await,
-    )
+    ))
 }
 
 #[tauri::command]
 pub async fn deploy_remote_scan_domains(
     st: State<'_, AppState>,
     ftp_config: Value,
-) -> IpcResponse<Vec<String>> {
+) -> Result<IpcResponse<Vec<String>>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
-    IpcResponse::from_result(scan_remote_domains(&ftp_config).await)
+    Ok(IpcResponse::from_result(scan_remote_domains(&ftp_config).await))
 }
 
 #[tauri::command]
@@ -287,11 +287,11 @@ pub async fn deploy_remote_mkdir(
     ftp_config: Value,
     parent_dir: String,
     name: String,
-) -> IpcResponse<bool> {
+) -> Result<IpcResponse<bool>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
-    IpcResponse::from_result(create_remote_folder(&ftp_config, &parent_dir, &name).await)
+    Ok(IpcResponse::from_result(create_remote_folder(&ftp_config, &parent_dir, &name).await))
 }
 
 #[tauri::command]
@@ -301,11 +301,11 @@ pub async fn deploy_remote_mkfile(
     parent_dir: String,
     name: String,
     content: String,
-) -> IpcResponse<bool> {
+) -> Result<IpcResponse<bool>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
-    IpcResponse::from_result(create_remote_file(&ftp_config, &parent_dir, &name, &content).await)
+    Ok(IpcResponse::from_result(create_remote_file(&ftp_config, &parent_dir, &name, &content).await))
 }
 
 #[tauri::command]
@@ -314,11 +314,11 @@ pub async fn deploy_remote_delete(
     ftp_config: Value,
     remote_path: String,
     is_directory: bool,
-) -> IpcResponse<bool> {
+) -> Result<IpcResponse<bool>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
-    IpcResponse::from_result(delete_remote_entry(&ftp_config, &remote_path, is_directory).await)
+    Ok(IpcResponse::from_result(delete_remote_entry(&ftp_config, &remote_path, is_directory).await))
 }
 
 #[tauri::command]
@@ -326,9 +326,9 @@ pub async fn deploy_run(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let dir = value.get("projectDir").and_then(|v| v.as_str()).unwrap_or("");
     let project_name = PathBuf::from(dir)
@@ -373,25 +373,25 @@ pub async fn deploy_run(
         Ok(report) => {
             st.job_queue.finish_ok(&ctx.job_id, &dedupe);
             let _ = append_deploy_history(&st.paths.deploy_history_file(), report.clone());
-            IpcResponse::ok(report)
+            Ok(IpcResponse::ok(report))
         }
         Err(e) => {
             st.job_queue
                 .finish_err(&ctx.job_id, &dedupe, &e.to_string(), ctx.is_cancelled());
-            IpcResponse::err(e.to_string())
+            Ok(IpcResponse::err(e.to_string()))
         }
     }
 }
 
 #[tauri::command]
-pub async fn deploy_sync_db(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn deploy_sync_db(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = ensure_vip(&st) {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let settings = st.settings.read().unwrap().clone();
     let client = match DatabaseClient::from_workspace(&st.paths, &settings) {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let db_name = value
         .get("options")
@@ -400,7 +400,7 @@ pub async fn deploy_sync_db(st: State<'_, AppState>, value: Value) -> IpcRespons
         .unwrap_or("");
     let ftp_cfg = value.get("ftpConfig");
     let db_cfg = value.get("dbConfig");
-    IpcResponse::from_result(
+    Ok(IpcResponse::from_result(
         sync_database_to_host(
             &client,
             db_name,
@@ -409,5 +409,5 @@ pub async fn deploy_sync_db(st: State<'_, AppState>, value: Value) -> IpcRespons
             db_cfg,
         )
         .await,
-    )
+    ))
 }

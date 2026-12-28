@@ -18,7 +18,7 @@ pub fn telemetry_system(st: State<'_, AppState>) -> IpcResponse<SystemMetrics> {
 #[tauri::command]
 pub async fn telemetry_services(
     st: State<'_, AppState>,
-) -> IpcResponse<HashMap<String, ServiceRuntimeMetrics>> {
+) -> Result<IpcResponse<HashMap<String, ServiceRuntimeMetrics>>, String> {
     let reg = st.registry.read().unwrap().clone();
     let mut meta: HashMap<String, ServiceRuntimeMetrics> = HashMap::new();
     let mut pids: Vec<u32> = Vec::new();
@@ -41,7 +41,7 @@ pub async fn telemetry_services(
             }
         }
     }
-    IpcResponse::ok(meta)
+    Ok(IpcResponse::ok(meta))
 }
 
 #[tauri::command]

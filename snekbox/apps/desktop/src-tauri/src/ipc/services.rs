@@ -53,17 +53,17 @@ pub async fn run_start_all(st: &AppState) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn start(app: AppHandle, st: State<'_, AppState>, id: String) -> IpcResponse<String> {
+pub async fn start(app: AppHandle, st: State<'_, AppState>, id: String) -> Result<IpcResponse<String>, String> {
     let clean_id = match valid_service_id(&id) {
         Ok(v) => v,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let db_server = st.settings.read().unwrap().database_server.clone();
     if matches!(clean_id.as_str(), "mysql" | "mariadb") && clean_id != db_server {
-        return IpcResponse::err("Chọn kiểu máy chủ này trong Cài đặt trước khi chạy.");
+        return Ok(IpcResponse::err("Chọn kiểu máy chủ này trong Cài đặt trước khi chạy."));
     }
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let res = start_one_internal(&st, &clean_id).await;
@@ -80,20 +80,20 @@ pub async fn start(app: AppHandle, st: State<'_, AppState>, id: String) -> IpcRe
                 "ok",
                 "",
             );
-            IpcResponse::ok(s.as_str().to_string())
+            Ok(IpcResponse::ok(s.as_str().to_string()))
         }
-        Err(e) => IpcResponse::err(e),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
 #[tauri::command]
-pub async fn stop(app: AppHandle, st: State<'_, AppState>, id: String) -> IpcResponse<String> {
+pub async fn stop(app: AppHandle, st: State<'_, AppState>, id: String) -> Result<IpcResponse<String>, String> {
     let clean_id = match valid_service_id(&id) {
         Ok(v) => v,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let settings = st.settings.read().unwrap().clone();
@@ -116,24 +116,24 @@ pub async fn stop(app: AppHandle, st: State<'_, AppState>, id: String) -> IpcRes
                 "ok",
                 "",
             );
-            IpcResponse::ok(s.as_str().to_string())
+            Ok(IpcResponse::ok(s.as_str().to_string()))
         }
-        Err(e) => IpcResponse::err(e),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
 #[tauri::command]
-pub async fn restart(app: AppHandle, st: State<'_, AppState>, id: String) -> IpcResponse<String> {
+pub async fn restart(app: AppHandle, st: State<'_, AppState>, id: String) -> Result<IpcResponse<String>, String> {
     let clean_id = match valid_service_id(&id) {
         Ok(v) => v,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let db_server = st.settings.read().unwrap().database_server.clone();
     if matches!(clean_id.as_str(), "mysql" | "mariadb") && clean_id != db_server {
-        return IpcResponse::err("Chọn kiểu máy chủ này trong Cài đặt trước khi chạy.");
+        return Ok(IpcResponse::err("Chọn kiểu máy chủ này trong Cài đặt trước khi chạy."));
     }
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let settings = st.settings.read().unwrap().clone();
@@ -146,30 +146,30 @@ pub async fn restart(app: AppHandle, st: State<'_, AppState>, id: String) -> Ipc
     st.end_busy();
     st.emit_status(&app);
     match res {
-        Ok(s) => IpcResponse::ok(s.as_str().to_string()),
-        Err(e) => IpcResponse::err(e),
+        Ok(s) => Ok(IpcResponse::ok(s.as_str().to_string())),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
 #[tauri::command]
-pub async fn start_all(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<bool> {
+pub async fn start_all(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<bool>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let res = run_start_all(&st).await;
     st.end_busy();
     st.emit_status(&app);
     match res {
-        Ok(()) => IpcResponse::ok(true),
-        Err(e) => IpcResponse::err(e),
+        Ok(()) => Ok(IpcResponse::ok(true)),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
 #[tauri::command]
-pub async fn stop_all(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<bool> {
+pub async fn stop_all(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<bool>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let settings = st.settings.read().unwrap().clone();
@@ -180,7 +180,7 @@ pub async fn stop_all(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<bo
     st.track_active_processes();
     st.end_busy();
     st.emit_status(&app);
-    IpcResponse::ok(true)
+    Ok(IpcResponse::ok(true))
 }
 
 fn resolve_log_file(st: &AppState, clean_id: &str) -> PathBuf {
@@ -235,16 +235,16 @@ pub async fn install(
     st: State<'_, AppState>,
     id: String,
     url: Option<String>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let clean_id = match valid_service_id(&id) {
         Ok(v) => v,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     if st.manager.lock().await.active_count() > 0 {
-        return IpcResponse::err("Hãy dừng tất cả dịch vụ trước khi cài đặt.");
+        return Ok(IpcResponse::err("Hãy dừng tất cả dịch vụ trước khi cài đặt."));
     }
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
 
@@ -432,7 +432,7 @@ pub async fn install(
     st.end_busy();
     st.emit_status(&app);
     match res {
-        Ok(v) => IpcResponse::ok(v),
-        Err(e) => IpcResponse::err(e),
+        Ok(v) => Ok(IpcResponse::ok(v)),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }

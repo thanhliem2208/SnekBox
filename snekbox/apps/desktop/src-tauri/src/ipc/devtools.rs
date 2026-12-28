@@ -317,7 +317,7 @@ pub fn assistant_config_set(st: State<'_, AppState>, value: Value) -> IpcRespons
 }
 
 #[tauri::command]
-pub async fn assistant_config_test(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn assistant_config_test(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     let prev = load_ai_config(&st.paths.ai_config_file());
     let cfg = AiConfig {
         provider: value
@@ -342,7 +342,7 @@ pub async fn assistant_config_test(st: State<'_, AppState>, value: Value) -> Ipc
             .unwrap_or(&prev.base_url)
             .to_string(),
     };
-    IpcResponse::from_result(test_llm_config(&cfg).await)
+    Ok(IpcResponse::from_result(test_llm_config(&cfg).await))
 }
 
 #[tauri::command]
@@ -569,10 +569,10 @@ pub async fn assistant_chat(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if let Some(confirm_tool) = value.get("confirmTool").and_then(|v| v.as_str()) {
         let confirm_args = value.get("confirmArgs").cloned().unwrap_or(json!({}));
-        return IpcResponse::ok(execute_assistant_tool(&app, &st, confirm_tool, &confirm_args, true).await);
+        return Ok(IpcResponse::ok(execute_assistant_tool(&app, &st, confirm_tool, &confirm_args, true).await));
     }
     let cfg = load_ai_config(&st.paths.ai_config_file());
     let prompt = value
@@ -597,19 +597,19 @@ pub async fn assistant_chat(
         })
         .await;
         *st.active_assistant_cancel.write().unwrap() = None;
-        return IpcResponse::from_result(res);
+        return Ok(IpcResponse::from_result(res));
     }
     let plan = parse_local_plan(&prompt);
     if plan["type"] == "reply" {
-        return IpcResponse::ok(plan);
+        return Ok(IpcResponse::ok(plan));
     }
     let tool = plan["tool"].as_str().unwrap_or("");
     let args = plan.get("args").cloned().unwrap_or(json!({}));
-    IpcResponse::ok(execute_assistant_tool(&app, &st, tool, &args, false).await)
+    Ok(IpcResponse::ok(execute_assistant_tool(&app, &st, tool, &args, false).await))
 }
 
 #[tauri::command]
-pub async fn export_profile(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<Option<String>> {
+pub async fn export_profile(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<Option<String>>, String> {
     let picked = app
         .dialog()
         .file()
@@ -618,7 +618,7 @@ pub async fn export_profile(app: AppHandle, st: State<'_, AppState>) -> IpcRespo
         .add_filter("SnekBox profile", &["json"])
         .blocking_save_file();
     let Some(target) = picked else {
-        return IpcResponse::ok(None);
+        return Ok(IpcResponse::ok(None));
     };
     let settings = st.settings.read().unwrap().clone();
     let reg = st.registry.read().unwrap().clone();
@@ -645,24 +645,24 @@ pub async fn export_profile(app: AppHandle, st: State<'_, AppState>) -> IpcRespo
         &Value::Object(sites_map),
         svc_ids,
     ) {
-        Ok(_) => IpcResponse::ok(Some(target.to_string())),
-        Err(e) => IpcResponse::err(e.to_string()),
+        Ok(_) => Ok(IpcResponse::ok(Some(target.to_string()))),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
 #[tauri::command]
-pub async fn preview_profile(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<Option<Value>> {
+pub async fn preview_profile(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<Option<Value>>, String> {
     let picked = app
         .dialog()
         .file()
         .add_filter("SnekBox profile", &["json"])
         .blocking_pick_file();
     let Some(file) = picked else {
-        return IpcResponse::ok(None);
+        return Ok(IpcResponse::ok(None));
     };
     let profile = match import_prof(&PathBuf::from(file.to_string())) {
         Ok(p) => p,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let settings = st.settings.read().unwrap().clone();
     let reg = st.registry.read().unwrap().clone();
@@ -674,7 +674,7 @@ pub async fn preview_profile(app: AppHandle, st: State<'_, AppState>) -> IpcResp
         .collect();
     let preview = preview_prof(&profile, &installed);
     *st.pending_profile.write().unwrap() = Some(profile);
-    IpcResponse::ok(Some(preview))
+    Ok(IpcResponse::ok(Some(preview)))
 }
 
 #[tauri::command]
@@ -682,12 +682,12 @@ pub async fn apply_profile(
     app: AppHandle,
     st: State<'_, AppState>,
     approved: Vec<String>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if st.manager.lock().await.active_count() > 0 {
-        return IpcResponse::err("Dừng dịch vụ trước khi nhập profile.");
+        return Ok(IpcResponse::err("Dừng dịch vụ trước khi nhập profile."));
     }
     let Some(profile) = st.pending_profile.write().unwrap().take() else {
-        return IpcResponse::err("Chọn và xem trước profile trước khi nhập.");
+        return Ok(IpcResponse::err("Chọn và xem trước profile trước khi nhập."));
     };
     let current = st.settings.read().unwrap().clone();
     let apply_all = approved.is_empty()
@@ -715,16 +715,16 @@ pub async fn apply_profile(
             let _ = st.refresh_health();
             let snap = st.build_snapshot();
             st.emit_status(&app);
-            IpcResponse::ok(serde_json::to_value(snap).unwrap_or(Value::Null))
+            Ok(IpcResponse::ok(serde_json::to_value(snap).unwrap_or(Value::Null)))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
 #[tauri::command]
-pub async fn check_update(app: AppHandle) -> IpcResponse<Value> {
+pub async fn check_update(app: AppHandle) -> Result<IpcResponse<Value>, String> {
     let version = app.package_info().version.to_string();
-    IpcResponse::from_result(run_check_update(&version).await)
+    Ok(IpcResponse::from_result(run_check_update(&version).await))
 }
 
 #[tauri::command]
@@ -732,14 +732,14 @@ pub async fn install_update(
     app: AppHandle,
     url: String,
     file_name: Option<String>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let name = file_name.unwrap_or_else(|| "snekbox-update-setup.exe".into());
     let installer_path = match download_update_installer(&url, &name).await {
         Ok(p) => p,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     if let Err(e) = std::process::Command::new(&installer_path).spawn() {
-        return IpcResponse::err(format!("Không thể mở bộ cài: {}", e));
+        return Ok(IpcResponse::err(format!("Không thể mở bộ cài: {}", e)));
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -747,8 +747,8 @@ pub async fn install_update(
         let st = handle.state::<AppState>();
         st.shutdown_and_exit(&handle).await;
     });
-    IpcResponse::ok(json!({
+    Ok(IpcResponse::ok(json!({
         "installerPath": installer_path.display().to_string(),
         "launching": true
-    }))
+    })))
 }

@@ -173,7 +173,7 @@ pub fn open_site(app: AppHandle, st: State<'_, AppState>, name: String) -> IpcRe
     let Some(site) = list.into_iter().find(|s| s.name == name) else {
         return IpcResponse::err(format!("Không tìm thấy site \"{}\".", name));
     };
-    match app.opener().open_path(&site.directory, None::<&str>) {
+    match app.opener().open_path(site.directory.as_str(), None::<&str>) {
         Ok(()) => IpcResponse::ok(true),
         Err(e) => IpcResponse::err(e.to_string()),
     }
@@ -208,24 +208,24 @@ pub fn open_terminal(st: State<'_, AppState>, name: String) -> IpcResponse<bool>
 }
 
 #[tauri::command]
-pub async fn pick_zip(app: AppHandle) -> IpcResponse<Option<String>> {
+pub async fn pick_zip(app: AppHandle) -> Result<IpcResponse<Option<String>>, String> {
     let picked = app
         .dialog()
         .file()
         .add_filter("ZIP archive", &["zip"])
         .blocking_pick_file();
-    IpcResponse::ok(picked.map(|p| p.to_string()))
+    Ok(IpcResponse::ok(picked.map(|p| p.to_string())))
 }
 
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<Option<Value>> {
+pub async fn pick_folder(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<Option<Value>>, String> {
     let picked = app
         .dialog()
         .file()
         .set_directory(&st.paths.www)
         .blocking_pick_folder();
     let Some(folder) = picked else {
-        return IpcResponse::ok(None);
+        return Ok(IpcResponse::ok(None));
     };
     let path_str = folder.to_string();
     let path_buf = PathBuf::from(&path_str);
@@ -234,25 +234,25 @@ pub async fn pick_folder(app: AppHandle, st: State<'_, AppState>) -> IpcResponse
         .map(|s| snekbox_core::normalize_site_name(&s.to_string_lossy()))
         .unwrap_or_default();
     let rel = format_stored_path(&st.paths.www, &path_buf);
-    IpcResponse::ok(Some(json!({
+    Ok(IpcResponse::ok(Some(json!({
         "path": path_str,
         "relative": rel,
         "suggestedName": suggested
-    })))
+    }))))
 }
 
 #[tauri::command]
-pub async fn pick_sql(app: AppHandle) -> IpcResponse<Option<String>> {
+pub async fn pick_sql(app: AppHandle) -> Result<IpcResponse<Option<String>>, String> {
     let picked = app
         .dialog()
         .file()
         .add_filter("SQL file", &["sql"])
         .blocking_pick_file();
-    IpcResponse::ok(picked.map(|p| p.to_string()))
+    Ok(IpcResponse::ok(picked.map(|p| p.to_string())))
 }
 
 #[tauri::command]
-pub async fn export_diagnostics(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<Option<Value>> {
+pub async fn export_diagnostics(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<Option<Value>>, String> {
     let default_name = format!(
         "snekbox-diagnostics-{}.json",
         chrono::Utc::now().timestamp_millis()
@@ -261,11 +261,11 @@ pub async fn export_diagnostics(app: AppHandle, st: State<'_, AppState>) -> IpcR
         .dialog()
         .file()
         .set_directory(&st.paths.reports)
-        .set_file_name(&default_name)
+        .set_file_name(default_name.as_str())
         .add_filter("JSON", &["json"])
         .blocking_save_file();
     let Some(target) = picked else {
-        return IpcResponse::ok(None);
+        return Ok(IpcResponse::ok(None));
     };
     let file_path = PathBuf::from(target.to_string());
     let mut settings_json = st
@@ -298,7 +298,7 @@ pub async fn export_diagnostics(app: AppHandle, st: State<'_, AppState>) -> IpcR
         "recentActivity": list_activities(&st.paths.activity_file(), 50),
     });
     match write_json_atomic(&file_path, &payload, false) {
-        Ok(()) => IpcResponse::ok(Some(json!({ "filePath": file_path.display().to_string() }))),
-        Err(e) => IpcResponse::err(e.to_string()),
+        Ok(()) => Ok(IpcResponse::ok(Some(json!({ "filePath": file_path.display().to_string() })))),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }

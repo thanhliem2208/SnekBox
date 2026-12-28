@@ -17,21 +17,21 @@ pub fn state(st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
 }
 
 #[tauri::command]
-pub async fn health(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<HealthReport> {
+pub async fn health(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<HealthReport>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let report = st.refresh_health();
     st.end_busy();
     st.emit_status(&app);
-    IpcResponse::ok(report)
+    Ok(IpcResponse::ok(report))
 }
 
 #[tauri::command]
-pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
+pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<AppStateSnapshot>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let res = async {
@@ -54,8 +54,8 @@ pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> IpcResp
     st.end_busy();
     st.emit_status(&app);
     match res {
-        Ok(snap) => IpcResponse::ok(snap),
-        Err(e) => IpcResponse::err(e),
+        Ok(snap) => Ok(IpcResponse::ok(snap)),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
@@ -64,9 +64,9 @@ pub async fn set_settings(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let res = async {
@@ -169,8 +169,8 @@ pub async fn set_settings(
     st.end_busy();
     st.emit_status(&app);
     match res {
-        Ok(data) => IpcResponse::ok(data),
-        Err(e) => IpcResponse::err(e),
+        Ok(data) => Ok(IpcResponse::ok(data)),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
@@ -179,7 +179,7 @@ pub async fn reset_module(
     app: AppHandle,
     st: State<'_, AppState>,
     module: String,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let mut next = st.settings.read().unwrap().clone();
     let defaults = Settings::default();
     match module.as_str() {
@@ -192,14 +192,14 @@ pub async fn reset_module(
                 Ok(saved) => {
                     *st.settings.write().unwrap() = saved.clone();
                     st.emit_status(&app);
-                    IpcResponse::ok(saved.to_json().unwrap_or(Value::Null))
+                    Ok(IpcResponse::ok(saved.to_json().unwrap_or(Value::Null)))
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
+                Err(e) => Ok(IpcResponse::err(e.to_string())),
             }
         }
         "ports" => {
             if st.manager.lock().await.active_count() > 0 {
-                return IpcResponse::err("Dừng dịch vụ trước khi đặt lại cổng.");
+                return Ok(IpcResponse::err("Dừng dịch vụ trước khi đặt lại cổng."));
             }
             next.apache_port = defaults.apache_port;
             next.apache_ssl_port = defaults.apache_ssl_port;
@@ -208,21 +208,21 @@ pub async fn reset_module(
                 Ok(saved) => {
                     *st.settings.write().unwrap() = saved.clone();
                     st.emit_status(&app);
-                    IpcResponse::ok(saved.to_json().unwrap_or(Value::Null))
+                    Ok(IpcResponse::ok(saved.to_json().unwrap_or(Value::Null)))
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
+                Err(e) => Ok(IpcResponse::err(e.to_string())),
             }
         }
         "activity" => {
             let _ = clear_activities(&st.paths.activity_file());
-            IpcResponse::ok(Value::Bool(true))
+            Ok(IpcResponse::ok(Value::Bool(true)))
         }
-        _ => IpcResponse::err("Module không hợp lệ."),
+        _ => Ok(IpcResponse::err("Module không hợp lệ.")),
     }
 }
 
 #[tauri::command]
-pub async fn quit(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<bool> {
+pub async fn quit(app: AppHandle, st: State<'_, AppState>) -> Result<IpcResponse<bool>, String> {
     st.shutdown_and_exit(&app).await;
-    IpcResponse::ok(true)
+    Ok(IpcResponse::ok(true))
 }

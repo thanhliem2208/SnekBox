@@ -25,48 +25,48 @@ async fn require_db_client(st: &AppState) -> Result<DatabaseClient, String> {
 }
 
 #[tauri::command]
-pub async fn databases(st: State<'_, AppState>) -> IpcResponse<Vec<String>> {
+pub async fn databases(st: State<'_, AppState>) -> Result<IpcResponse<Vec<String>>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.list())
+    Ok(IpcResponse::from_result(client.list()))
 }
 
 #[tauri::command]
-pub async fn databases_detailed(st: State<'_, AppState>) -> IpcResponse<Vec<DatabaseSummary>> {
+pub async fn databases_detailed(st: State<'_, AppState>) -> Result<IpcResponse<Vec<DatabaseSummary>>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.list_detailed())
+    Ok(IpcResponse::from_result(client.list_detailed()))
 }
 
 #[tauri::command]
-pub async fn database_exists(st: State<'_, AppState>, name: String) -> IpcResponse<bool> {
+pub async fn database_exists(st: State<'_, AppState>, name: String) -> Result<IpcResponse<bool>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.exists(&name))
+    Ok(IpcResponse::from_result(client.exists(&name)))
 }
 
 #[tauri::command]
-pub async fn create_database(st: State<'_, AppState>, name: String) -> IpcResponse<String> {
+pub async fn create_database(st: State<'_, AppState>, name: String) -> Result<IpcResponse<String>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.create(&name).map(|s| s.trim().to_string()))
+    Ok(IpcResponse::from_result(client.create(&name).map(|s| s.trim().to_string())))
 }
 
 #[tauri::command]
-pub async fn recreate_database(st: State<'_, AppState>, name: String) -> IpcResponse<String> {
+pub async fn recreate_database(st: State<'_, AppState>, name: String) -> Result<IpcResponse<String>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.recreate(&name).map(|s| s.trim().to_string()))
+    Ok(IpcResponse::from_result(client.recreate(&name).map(|s| s.trim().to_string())))
 }
 
 #[tauri::command]
@@ -74,12 +74,12 @@ pub async fn drop_database(
     st: State<'_, AppState>,
     name: String,
     confirmation: String,
-) -> IpcResponse<String> {
+) -> Result<IpcResponse<String>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.drop(&name, &confirmation).map(|s| s.trim().to_string()))
+    Ok(IpcResponse::from_result(client.drop(&name, &confirmation).map(|s| s.trim().to_string())))
 }
 
 #[tauri::command]
@@ -88,10 +88,10 @@ pub async fn clone_database(
     st: State<'_, AppState>,
     source: String,
     target: String,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let tmp_dir = st.paths.job_tmp_dir("db-clone");
     let app_clone = app.clone();
@@ -119,9 +119,9 @@ pub async fn clone_database(
                 "ok",
                 "",
             );
-            IpcResponse::ok(json!({ "source": source, "target": target, "bytes": bytes }))
+            Ok(IpcResponse::ok(json!({ "source": source, "target": target, "bytes": bytes })))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
@@ -131,10 +131,10 @@ pub async fn export_database(
     st: State<'_, AppState>,
     name: String,
     mode: Option<String>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let eff_mode = match mode.as_deref() {
         Some("schema") => "schema",
@@ -143,7 +143,7 @@ pub async fn export_database(
     };
     let fname = match backup_filename(&name) {
         Ok(f) => f.replace(".sql", &format!("-{}.sql", eff_mode)),
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let dest = st.paths.backup_database_dir().join(&fname);
     let app_clone = app.clone();
@@ -172,9 +172,9 @@ pub async fn export_database(
                 "ok",
                 "",
             );
-            IpcResponse::ok(json!({ "file": rel, "bytes": bytes }))
+            Ok(IpcResponse::ok(json!({ "file": rel, "bytes": bytes })))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
@@ -184,12 +184,12 @@ pub async fn query_database(
     name: String,
     sql: String,
     allow_write: Option<bool>,
-) -> IpcResponse<QueryResult> {
+) -> Result<IpcResponse<QueryResult>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.execute_query(&name, &sql, allow_write.unwrap_or(false), 200))
+    Ok(IpcResponse::from_result(client.execute_query(&name, &sql, allow_write.unwrap_or(false), 200)))
 }
 
 #[tauri::command]
@@ -197,12 +197,12 @@ pub async fn compare_databases(
     st: State<'_, AppState>,
     db_a: String,
     db_b: String,
-) -> IpcResponse<SchemaCompareResult> {
+) -> Result<IpcResponse<SchemaCompareResult>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.compare_schemas(&db_a, &db_b))
+    Ok(IpcResponse::from_result(client.compare_schemas(&db_a, &db_b)))
 }
 
 #[tauri::command]
@@ -211,12 +211,12 @@ pub async fn replace_domain_preview(
     name: String,
     old_domain: String,
     new_domain: String,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
-    IpcResponse::from_result(client.preview_domain_replace(&name, &old_domain, &new_domain))
+    Ok(IpcResponse::from_result(client.preview_domain_replace(&name, &old_domain, &new_domain)))
 }
 
 #[tauri::command]
@@ -226,10 +226,10 @@ pub async fn replace_domain_execute(
     old_domain: String,
     new_domain: String,
     backup_first: Option<bool>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let mut safety_file = String::new();
     if backup_first.unwrap_or(true) {
@@ -262,9 +262,9 @@ pub async fn replace_domain_execute(
                 "ok",
                 &format!("{} → {}", old_domain, new_domain),
             );
-            IpcResponse::ok(res)
+            Ok(IpcResponse::ok(res))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
@@ -273,14 +273,14 @@ pub async fn backup_database(
     app: AppHandle,
     st: State<'_, AppState>,
     name: String,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let fname = match backup_filename(&name) {
         Ok(f) => f,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let dest = st.paths.backup_database_dir().join(fname);
     let app_clone = app.clone();
@@ -300,12 +300,12 @@ pub async fn backup_database(
                 "ok",
                 "",
             );
-            IpcResponse::ok(json!({
+            Ok(IpcResponse::ok(json!({
                 "file": rel,
                 "bytes": bytes
-            }))
+            })))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
@@ -314,10 +314,10 @@ pub async fn restore_database(
     app: AppHandle,
     st: State<'_, AppState>,
     name: String,
-) -> IpcResponse<Option<Value>> {
+) -> Result<IpcResponse<Option<Value>>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let picked = app
         .dialog()
@@ -325,7 +325,7 @@ pub async fn restore_database(
         .add_filter("SQL dump", &["sql"])
         .blocking_pick_file();
     let Some(file) = picked else {
-        return IpcResponse::ok(None);
+        return Ok(IpcResponse::ok(None));
     };
     let path = PathBuf::from(file.to_string());
     let app_clone = app.clone();
@@ -344,9 +344,9 @@ pub async fn restore_database(
                 "ok",
                 "",
             );
-            IpcResponse::ok(Some(json!({ "name": name })))
+            Ok(IpcResponse::ok(Some(json!({ "name": name }))))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
@@ -357,14 +357,14 @@ pub async fn restore_database_file(
     name: String,
     file_path: String,
     backup_first: Option<bool>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let sql_file = match validate_sql_file(&file_path) {
         Ok(f) => f,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
     let mut safety_file = String::new();
     if backup_first.unwrap_or(false) && client.exists(&name).unwrap_or(false) {
@@ -404,14 +404,14 @@ pub async fn restore_database_file(
                 "ok",
                 "",
             );
-            IpcResponse::ok(json!({
+            Ok(IpcResponse::ok(json!({
                 "name": name,
                 "file": fname,
                 "bytes": bytes,
                 "safetyBackup": safety_file
-            }))
+            })))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 

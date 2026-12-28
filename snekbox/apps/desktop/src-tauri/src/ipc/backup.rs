@@ -21,14 +21,14 @@ pub async fn backup_create(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<BackupEntry> {
+) -> Result<IpcResponse<BackupEntry>, String> {
     let settings = st.settings.read().unwrap().clone();
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let site_opt = load_sites(&st.paths, &settings)
         .ok()
         .and_then(|l| l.into_iter().find(|s| s.name == name));
     let Some(site) = site_opt else {
-        return IpcResponse::err(format!("Không tìm thấy dự án \"{}\".", name));
+        return Ok(IpcResponse::err(format!("Không tìm thấy dự án \"{}\".", name)));
     };
     let btype = value
         .get("type")
@@ -55,7 +55,7 @@ pub async fn backup_create(
         cancellable: true,
     });
     if deduped {
-        return IpcResponse::err(format!("Dự án \"{}\" đang có tác vụ sao lưu chạy.", site.name));
+        return Ok(IpcResponse::err(format!("Dự án \"{}\" đang có tác vụ sao lưu chạy.", site.name)));
     }
 
     let db_client = if btype != "source" && !site.db_name.is_empty() {
@@ -92,12 +92,12 @@ pub async fn backup_create(
                 "ok",
                 "",
             );
-            IpcResponse::ok(entry)
+            Ok(IpcResponse::ok(entry))
         }
         Err(e) => {
             st.job_queue
                 .finish_err(&ctx.job_id, &dedupe, &e.to_string(), ctx.is_cancelled());
-            IpcResponse::err(e.to_string())
+            Ok(IpcResponse::err(e.to_string()))
         }
     }
 }
@@ -113,11 +113,11 @@ pub async fn backup_test_restore(
     st: State<'_, AppState>,
     id: String,
     require_db: Option<bool>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
     let db_client = DatabaseClient::from_workspace(&st.paths, &settings).ok();
     let app_clone = app.clone();
-    IpcResponse::from_result(test_restore_backup(
+    Ok(IpcResponse::from_result(test_restore_backup(
         &st.paths,
         &id,
         db_client.as_ref(),
@@ -125,11 +125,11 @@ pub async fn backup_test_restore(
         |p| {
             let _ = app_clone.emit("backup-progress", p);
         },
-    ))
+    )))
 }
 
 #[tauri::command]
-pub async fn backup_restore(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn backup_restore(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
     let db_client = DatabaseClient::from_workspace(&st.paths, &settings).ok();
@@ -165,9 +165,9 @@ pub async fn backup_restore(st: State<'_, AppState>, value: Value) -> IpcRespons
                 "ok",
                 target_mode,
             );
-            IpcResponse::ok(res)
+            Ok(IpcResponse::ok(res))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
@@ -201,7 +201,7 @@ pub async fn backup_schedule_run_now(
     app: AppHandle,
     st: State<'_, AppState>,
     project: Option<String>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let mut schedule = load_backup_schedule(&st.paths.backup_schedule_file());
     let proj_name = project.unwrap_or_default().trim().to_string();
     let targets: Vec<String> = if !proj_name.is_empty() {
@@ -215,7 +215,7 @@ pub async fn backup_schedule_run_now(
             .collect()
     };
     if targets.is_empty() {
-        return IpcResponse::err("Chưa chọn dự án để sao lưu ngay.");
+        return Ok(IpcResponse::err("Chưa chọn dự án để sao lưu ngay."));
     }
 
     let settings = st.settings.read().unwrap().clone();
@@ -305,12 +305,12 @@ pub async fn backup_schedule_run_now(
         let _ = app.emit("backup-schedule-update", saved);
     }
 
-    IpcResponse::ok(json!({
+    Ok(IpcResponse::ok(json!({
         "project": proj_name,
         "jobId": last_job_id,
         "deduplicated": deduplicated,
         "projects": targets,
         "completed": completed,
         "failed": failed
-    }))
+    })))
 }

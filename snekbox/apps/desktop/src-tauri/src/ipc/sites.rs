@@ -193,7 +193,7 @@ pub async fn set_site(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Vec<SiteRecord>> {
+) -> Result<IpcResponse<Vec<SiteRecord>>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
 
@@ -205,7 +205,7 @@ pub async fn set_site(
                 .map(|d| st.paths.root.join(d))
                 .unwrap_or_else(|| st.paths.bin.join("php").join(php_id));
             if !php_dir.join("php-cgi.exe").exists() && !php_dir.join("php.exe").exists() {
-                return IpcResponse::err(format!("Phiên bản PHP '{}' chưa được cài đặt.", php_id));
+                return Ok(IpcResponse::err(format!("Phiên bản PHP '{}' chưa được cài đặt.", php_id)));
             }
         }
     }
@@ -223,7 +223,7 @@ pub async fn set_site(
 
     let updated = match update_site(&st.paths, &settings, &by_id, &value) {
         Ok(list) => list,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
 
     let with_https = apply_https(updated.clone(), &settings);
@@ -241,7 +241,7 @@ pub async fn set_site(
             });
             let _ = update_site(&st.paths, &settings, &by_id, &rollback);
         }
-        return IpcResponse::err(err.to_string());
+        return Ok(IpcResponse::err(err.to_string()));
     }
 
     let next_vhosts = fs::read_to_string(&vhosts_file).ok();
@@ -267,7 +267,7 @@ pub async fn set_site(
     }
 
     st.emit_status(&app);
-    IpcResponse::ok(updated)
+    Ok(IpcResponse::ok(updated))
 }
 
 #[tauri::command]
@@ -275,7 +275,7 @@ pub async fn remove_site(
     app: AppHandle,
     st: State<'_, AppState>,
     name: String,
-) -> IpcResponse<Vec<SiteRecord>> {
+) -> Result<IpcResponse<Vec<SiteRecord>>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
     let vhosts_file = st.paths.service_runtime_dir("apache").join("vhosts.conf");
@@ -293,9 +293,9 @@ pub async fn remove_site(
                 }
             }
             st.emit_status(&app);
-            IpcResponse::ok(list)
+            Ok(IpcResponse::ok(list))
         }
-        Err(e) => IpcResponse::err(e.to_string()),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 

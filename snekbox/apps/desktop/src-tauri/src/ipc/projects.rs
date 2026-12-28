@@ -67,9 +67,9 @@ pub async fn scaffold_create(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
     let res = (|| -> Result<Value, String> {
@@ -145,8 +145,8 @@ pub async fn scaffold_create(
     st.end_busy();
     st.emit_status(&app);
     match res {
-        Ok(v) => IpcResponse::ok(v),
-        Err(e) => IpcResponse::err(e),
+        Ok(v) => Ok(IpcResponse::ok(v)),
+        Err(e) => Ok(IpcResponse::err(e)),
     }
 }
 
@@ -247,7 +247,7 @@ pub async fn project_clone(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
     let do_db = value.get("cloneDb").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -279,7 +279,7 @@ pub async fn project_clone(
         );
     }
     st.emit_status(&app);
-    IpcResponse::from_result(res)
+    Ok(IpcResponse::from_result(res))
 }
 
 #[tauri::command]
@@ -287,7 +287,7 @@ pub async fn project_rename(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
     let res = rename_project(
@@ -313,7 +313,7 @@ pub async fn project_rename(
         );
     }
     st.emit_status(&app);
-    IpcResponse::from_result(res)
+    Ok(IpcResponse::from_result(res))
 }
 
 #[tauri::command]
@@ -322,7 +322,7 @@ pub async fn project_composer(
     st: State<'_, AppState>,
     name: String,
     args: Option<Vec<String>>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
     let cmd_args = args.unwrap_or_else(|| vec!["install".into()]);
@@ -336,7 +336,7 @@ pub async fn project_composer(
             }),
         );
     });
-    IpcResponse::from_result(res)
+    Ok(IpcResponse::from_result(res))
 }
 
 #[tauri::command]
@@ -437,15 +437,15 @@ pub async fn project_php_env_enable_ext(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     if value.get("confirmed").and_then(|v| v.as_bool()) != Some(true) {
-        return IpcResponse::err("Cần xác nhận trước khi sửa file php.ini dùng chung.");
+        return Ok(IpcResponse::err("Cần xác nhận trước khi sửa file php.ini dùng chung."));
     }
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let ext = value.get("extension").and_then(|v| v.as_str()).unwrap_or("");
     let site = match find_site(&st, name) {
         Ok(s) => s,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
@@ -461,7 +461,7 @@ pub async fn project_php_env_enable_ext(
         .map(|d| st.paths.root.join(d))
         .unwrap_or_else(|| st.paths.bin.join("php").join(&php_id));
     if let Err(e) = set_php_extension(&php_dir, ext, true) {
-        return IpcResponse::err(e.to_string());
+        return Ok(IpcResponse::err(e.to_string()));
     }
     let mut mgr = st.manager.lock().await;
     if mgr.state("apache") == ServiceState::Running {
@@ -480,7 +480,7 @@ pub async fn project_php_env_enable_ext(
         "ok",
         "",
     );
-    IpcResponse::from_result(inspect_site_php_environment(&st.paths, &settings, &by_id, &site))
+    Ok(IpcResponse::from_result(inspect_site_php_environment(&st.paths, &settings, &by_id, &site)))
 }
 
 #[tauri::command]
@@ -515,14 +515,14 @@ pub async fn project_workspace_start(
     app: AppHandle,
     st: State<'_, AppState>,
     value: Value,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut site = match find_site(&st, name) {
         Ok(s) => s,
-        Err(e) => return IpcResponse::err(e),
+        Err(e) => return Ok(IpcResponse::err(e)),
     };
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     let settings = st.settings.read().unwrap().clone();
     let registry = st.registry.read().unwrap().clone();
@@ -805,16 +805,16 @@ pub async fn project_workspace_start(
         .lock()
         .await
         .insert(session.session_id.clone(), session);
-    IpcResponse::ok(out)
+    Ok(IpcResponse::ok(out))
 }
 
 #[tauri::command]
 pub async fn project_workspace_reset(
     st: State<'_, AppState>,
     session_id: String,
-) -> IpcResponse<bool> {
+) -> Result<IpcResponse<bool>, String> {
     let mut guard = st.launch_sessions.lock().await;
-    IpcResponse::from_result(reset_launch_session(&mut guard, &session_id))
+    Ok(IpcResponse::from_result(reset_launch_session(&mut guard, &session_id)))
 }
 
 #[tauri::command]

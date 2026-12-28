@@ -66,7 +66,7 @@ pub fn nasani_switch_domain(st: State<'_, AppState>, value: Value) -> IpcRespons
 }
 
 #[tauri::command]
-pub fn nasani_configs_list(st: State<'_, AppState>, name: String) -> IpcResponse<Vec<String>> {
+pub fn nasani_configs_list(st: State<'_, AppState>, name: String) -> IpcResponse<Vec<Value>> {
     match find_site(&st, &name) {
         Ok(site) => IpcResponse::from_result(list_type_configs(&PathBuf::from(&site.directory))),
         Err(e) => IpcResponse::err(e),
@@ -150,7 +150,7 @@ pub async fn nasani_batch_start(
     app: AppHandle,
     st: State<'_, AppState>,
     names: Option<Vec<String>>,
-) -> IpcResponse<Value> {
+) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
     let all = load_sites(&st.paths, &settings).unwrap_or_default();
     let targets: Vec<_> = match names {
@@ -191,7 +191,7 @@ pub async fn nasani_batch_start(
         "items": results
     });
     *st.nasani_batch_status.write().unwrap() = Some(snapshot.clone());
-    IpcResponse::ok(snapshot)
+    Ok(IpcResponse::ok(snapshot))
 }
 
 #[tauri::command]
@@ -371,7 +371,7 @@ pub async fn nasani_export_report(
     report: Option<Value>,
     format: Option<String>,
     diff: Option<Value>,
-) -> IpcResponse<Option<Value>> {
+) -> Result<IpcResponse<Option<Value>>, String> {
     let fmt = if format.as_deref() == Some("json") {
         "json"
     } else {
@@ -386,7 +386,7 @@ pub async fn nasani_export_report(
         .add_filter(fmt, &[ext])
         .blocking_save_file();
     let Some(target) = picked else {
-        return IpcResponse::ok(None);
+        return Ok(IpcResponse::ok(None));
     };
     let text = if let Some(d) = diff {
         format_comparison_report(&d, fmt)
@@ -394,8 +394,8 @@ pub async fn nasani_export_report(
         format_validation_report(&report.unwrap_or(json!({})), fmt)
     };
     match write_text_atomic(&PathBuf::from(target.to_string()), &text, false) {
-        Ok(()) => IpcResponse::ok(Some(json!({ "filePath": target.to_string() }))),
-        Err(e) => IpcResponse::err(e.to_string()),
+        Ok(()) => Ok(IpcResponse::ok(Some(json!({ "filePath": target.to_string() })))),
+        Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
 }
 
