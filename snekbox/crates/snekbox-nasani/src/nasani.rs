@@ -425,9 +425,9 @@ pub fn inspect_project(directory: &Path) -> Result<Value> {
         "activeLangs": active_langs,
         "env": safe_env,
         "sizes": {
-            "thumbsBytes": if thumbs_dir.exists() { safe_dir_size(&thumbs_dir) } else { 0 },
-            "cachesBytes": if caches_dir.exists() { safe_dir_size(&caches_dir) } else { 0 },
-            "uploadBytes": if upload_dir.exists() { safe_dir_size(&upload_dir) } else { 0 }
+            "thumbsBytes": if thumbs_dir.exists() { safe_dir_size(&thumbs_dir, 15_000) } else { 0 },
+            "cachesBytes": if caches_dir.exists() { safe_dir_size(&caches_dir, 15_000) } else { 0 },
+            "uploadBytes": if upload_dir.exists() { safe_dir_size(&upload_dir, 15_000) } else { 0 }
         },
         "thumbSubfolders": thumb_subfolders,
         "typeConfigs": type_configs,
