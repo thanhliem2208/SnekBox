@@ -14,7 +14,7 @@ if (!is_array($payload)) {
 }
 
 $key = strtoupper(trim((string)($payload['key'] ?? '')));
-if (!preg_match('/^SNEKBOX-([A-Z0-9]{2,16})-([A-F0-9]{12})$/', $key, $matches)) {
+if (!preg_match('/^(?:SNEKBOX|MYSTACK)-([A-Z0-9]{2,16})-([A-F0-9]{12})$/', $key, $matches)) {
     http_response_code(400);
     echo json_encode(['valid' => false, 'error' => 'Định dạng Key VIP không hợp lệ.']);
     exit;
@@ -29,10 +29,14 @@ if (!hash_equals($expectedSig, $matches[2])) {
 }
 
 $storeFile = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'keys.json';
+$expiresAt = null;
 if (is_file($storeFile)) {
     $list = json_decode((string)file_get_contents($storeFile), true);
-    if (is_array($list) && isset($list[$key])) {
-        $entry = $list[$key];
+    foreach (array_unique([$key, "MYSTACK-{$matches[1]}-{$matches[2]}", "SNEKBOX-{$matches[1]}-{$matches[2]}"]) as $storedKey) {
+        if (!is_array($list) || !isset($list[$storedKey])) {
+            continue;
+        }
+        $entry = $list[$storedKey];
         if (isset($entry['active']) && $entry['active'] === false) {
             http_response_code(403);
             echo json_encode(['valid' => false, 'error' => 'Key VIP đã bị thu hồi.']);
@@ -43,17 +47,14 @@ if (is_file($storeFile)) {
             echo json_encode(['valid' => false, 'error' => 'Key VIP đã hết hạn.']);
             exit;
         }
-        echo json_encode([
-            'valid' => true,
-            'plan' => 'vip',
-            'expiresAt' => $entry['expiresAt'] ?? null
-        ]);
-        exit;
+        if (!empty($entry['expiresAt']) && ($expiresAt === null || strtotime((string)$entry['expiresAt']) < strtotime($expiresAt))) {
+            $expiresAt = (string)$entry['expiresAt'];
+        }
     }
 }
 
 echo json_encode([
     'valid' => true,
     'plan' => 'vip',
-    'expiresAt' => null
+    'expiresAt' => $expiresAt
 ]);

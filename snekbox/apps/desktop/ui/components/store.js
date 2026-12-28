@@ -1,5 +1,15 @@
 const snekbox = window.SnekBox || (window.SnekBox = {});
 
+for (const suffix of ['pinned-sites', 'ai-history']) {
+  try {
+    const current = `snekbox:${suffix}`;
+    const legacy = localStorage.getItem(`mystack:${suffix}`);
+    if (localStorage.getItem(current) === null && legacy !== null && Array.isArray(JSON.parse(legacy))) {
+      localStorage.setItem(current, legacy);
+    }
+  } catch {}
+}
+
 snekbox.state = {
   current: null,
   activeView: 'dashboard',

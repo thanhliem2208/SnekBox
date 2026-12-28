@@ -176,7 +176,7 @@ pub fn validate_non_overlapping_roots(roots: &[(&str, PathBuf)]) -> Result<()> {
 }
 
 pub fn detect_layout(root: &Path) -> LayoutMode {
-    let marker_exists = root.join("snekbox.json").exists();
+    let marker_exists = root.join("snekbox.json").exists() || root.join("mystack.json").exists();
     let v1_traces = root.join("data").join("settings.json").exists()
         || root.join("data").join("sites.json").exists()
         || root.join("runtime").exists()
@@ -197,7 +197,18 @@ pub fn detect_layout(root: &Path) -> LayoutMode {
 impl WorkspacePaths {
     pub fn open(root: PathBuf, bundled_root: PathBuf) -> Result<Self> {
         let layout = detect_layout(&root);
-        let marker_path = root.join("snekbox.json");
+        let current_marker = root.join("snekbox.json");
+        let legacy_marker = root.join("mystack.json");
+        if current_marker.exists() && legacy_marker.exists() {
+            let current: serde_json::Value = read_json_strict(&current_marker)?;
+            let legacy: serde_json::Value = read_json_strict(&legacy_marker)?;
+            if current != legacy {
+                return Err(SnekBoxError::Conflict(
+                    "Hai tệp nhận diện workspace cũ và mới khác nhau. Giữ nguyên dữ liệu và kiểm tra trước khi mở.".into(),
+                ));
+            }
+        }
+        let marker_path = if current_marker.exists() { current_marker } else { legacy_marker };
         let marker: Option<WorkspaceMarker> = if marker_path.exists() {
             let m: WorkspaceMarker = read_json_strict(&marker_path)?;
             if m.layout_version > 2 {
@@ -248,6 +259,12 @@ impl WorkspacePaths {
             ])?;
             (core, bin, config, data, www, backups, storage, user)
         };
+
+        if data.join("app/snekbox.db").exists() && data.join("app/mystack.db").exists() {
+            return Err(SnekBoxError::Conflict(
+                "Có cả database ứng dụng cũ và mới. Giữ nguyên hai tệp để đối chiếu trước khi mở workspace.".into(),
+            ));
+        }
 
         let services_bundled = if bundled_root.join("resources").join("services").exists() {
             bundled_root.join("resources").join("services")
@@ -317,7 +334,7 @@ impl WorkspacePaths {
     pub fn init_v2_workspace(root: PathBuf, bundled_root: PathBuf) -> Result<Self> {
         fs::create_dir_all(&root)?;
         let marker_path = root.join("snekbox.json");
-        if !marker_path.exists() {
+        if !marker_path.exists() && !root.join("mystack.json").exists() {
             let detected = detect_layout(&root);
             if detected == LayoutMode::V1 {
                 return Self::open(root, bundled_root);
@@ -470,7 +487,12 @@ impl WorkspacePaths {
     }
 
     pub fn sqlite_db_file(&self) -> PathBuf {
-        self.data.join("app").join("snekbox.db")
+        let legacy = self.data.join("app").join("mystack.db");
+        if legacy.exists() {
+            legacy
+        } else {
+            self.data.join("app").join("snekbox.db")
+        }
     }
 
     pub fn phpmyadmin_secret_file(&self) -> PathBuf {
@@ -714,6 +736,42 @@ mod tests {
 
         let trav = validate_relative_segment("www", "../outside");
         assert!(trav.is_err());
+    }
+
+    #[test]
+    fn opens_legacy_workspace_without_replacing_identity_or_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("legacy");
+        let mut marker = WorkspaceMarker::new_v2();
+        marker.paths.data = "custom-data".into();
+        write_json_atomic(&root.join("mystack.json"), &marker, false).unwrap();
+        fs::create_dir_all(root.join("custom-data/app")).unwrap();
+        fs::write(root.join("custom-data/app/mystack.db"), b"existing database").unwrap();
+        fs::write(root.join("custom-data/app/mystack.db-wal"), b"pending writes").unwrap();
+        let paths = WorkspacePaths::init_v2_workspace(root.clone(), tmp.path().join("bundled")).unwrap();
+        assert_eq!(paths.layout, LayoutMode::V2);
+        assert_eq!(paths.marker.as_ref().unwrap().workspace_id, marker.workspace_id);
+        assert_eq!(paths.sqlite_db_file(), root.join("custom-data/app/mystack.db"));
+        assert_eq!(fs::read(root.join("custom-data/app/mystack.db-wal")).unwrap(), b"pending writes");
+        assert!(!root.join("snekbox.json").exists());
+        assert!(!root.join("custom-data/app/snekbox.db").exists());
+    }
+
+    #[test]
+    fn rejects_conflicting_legacy_and_current_workspace_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = WorkspaceMarker::new_v2();
+        write_json_atomic(&tmp.path().join("mystack.json"), &marker, false).unwrap();
+        write_json_atomic(&tmp.path().join("snekbox.json"), &WorkspaceMarker::new_v2(), false).unwrap();
+        assert!(WorkspacePaths::open(tmp.path().to_path_buf(), tmp.path().join("bundled")).is_err());
+        write_json_atomic(&tmp.path().join("snekbox.json"), &marker, false).unwrap();
+        assert!(WorkspacePaths::open(tmp.path().to_path_buf(), tmp.path().join("bundled")).is_ok());
+        fs::create_dir_all(tmp.path().join("data/app")).unwrap();
+        fs::write(tmp.path().join("data/app/mystack.db"), b"old").unwrap();
+        fs::write(tmp.path().join("data/app/snekbox.db"), b"new").unwrap();
+        assert!(WorkspacePaths::init_v2_workspace(tmp.path().to_path_buf(), tmp.path().join("bundled")).is_err());
+        assert_eq!(fs::read(tmp.path().join("data/app/mystack.db")).unwrap(), b"old");
+        assert_eq!(fs::read(tmp.path().join("data/app/snekbox.db")).unwrap(), b"new");
     }
 
     #[test]

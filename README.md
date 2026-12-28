@@ -59,3 +59,5 @@ npm run test:rust
 Các thư mục dữ liệu cục bộ như `data/`, `www/`, `bin/`, `runtime/` và `logs/` không được đưa lên Git.
 
 Xem [chi tiết kiến trúc Rust/Tauri](snekbox/README.md).
+
+Workspace và key VIP từ phiên bản trước được hỗ trợ theo [hướng dẫn tương thích dữ liệu cũ](docs/LEGACY-COMPATIBILITY.md).

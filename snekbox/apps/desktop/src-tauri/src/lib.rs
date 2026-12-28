@@ -290,10 +290,12 @@ impl AppState {
 }
 
 fn resolve_workspace_root() -> PathBuf {
-    if let Ok(explicit) = std::env::var("SNEKBOX_WORKSPACE") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    for name in ["SNEKBOX_WORKSPACE", "MYSTACK_WORKSPACE"] {
+        if let Ok(explicit) = std::env::var(name) {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {

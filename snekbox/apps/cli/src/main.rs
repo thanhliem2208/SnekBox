@@ -21,9 +21,11 @@ fn resolve_ws_root(flag_root: Option<&str>) -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Ok(explicit) = std::env::var("SNEKBOX_WORKSPACE") {
-        if !explicit.trim().is_empty() {
-            return PathBuf::from(explicit.trim());
+    for name in ["SNEKBOX_WORKSPACE", "MYSTACK_WORKSPACE"] {
+        if let Ok(explicit) = std::env::var(name) {
+            if !explicit.trim().is_empty() {
+                return PathBuf::from(explicit.trim());
+            }
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))

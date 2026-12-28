@@ -441,11 +441,12 @@ pub fn run_v1_to_v2_migration(source_root: &Path, target_root: &Path) -> Result<
 }
 
 pub fn export_v2_rollback_to_v1(v2_root: &Path, out_v1_dir: &Path) -> Result<RollbackExportReport> {
-    if !v2_root.join("snekbox.json").exists() {
+    if !v2_root.join("snekbox.json").exists() && !v2_root.join("mystack.json").exists() {
         return Err(SnekBoxError::NotFound(
             "Thư mục nguồn không phải workspace v2 (thiếu snekbox.json).".into(),
         ));
     }
+    let workspace = crate::paths::WorkspacePaths::open(v2_root.to_path_buf(), v2_root.to_path_buf())?;
     if let (Ok(cv), Ok(co)) = (fs::canonicalize(v2_root), fs::canonicalize(out_v1_dir)) {
         if co.starts_with(&cv) || cv.starts_with(&co) {
             return Err(SnekBoxError::Conflict(
@@ -457,7 +458,7 @@ pub fn export_v2_rollback_to_v1(v2_root: &Path, out_v1_dir: &Path) -> Result<Rol
     fs::create_dir_all(&out_data)?;
     let mut notes = Vec::new();
 
-    let v2_settings = v2_root.join("config/app/settings.json");
+    let v2_settings = workspace.settings_file();
     let settings_exported = if v2_settings.exists() {
         let _ = copy_file_checked(&v2_settings, &out_data.join("settings.json"))?;
         true
@@ -467,7 +468,7 @@ pub fn export_v2_rollback_to_v1(v2_root: &Path, out_v1_dir: &Path) -> Result<Rol
     };
 
     let mut sites_merged = 0usize;
-    let sites_dir = v2_root.join("config/sites");
+    let sites_dir = workspace.sites_config_dir();
     if sites_dir.exists() {
         let mut map = serde_json::Map::new();
         for entry in fs::read_dir(&sites_dir)?.flatten() {
@@ -502,7 +503,7 @@ pub fn export_v2_rollback_to_v1(v2_root: &Path, out_v1_dir: &Path) -> Result<Rol
         )?;
     }
 
-    let db_file = v2_root.join("data/app/snekbox.db");
+    let db_file = workspace.sqlite_db_file();
     let sqlite_exported = if db_file.exists() {
         let db = crate::sqlite::AppDatabase::open(&db_file)?;
         db.export_to_v1_json(&out_data)?;

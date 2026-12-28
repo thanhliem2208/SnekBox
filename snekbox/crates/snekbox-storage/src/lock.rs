@@ -16,6 +16,7 @@ struct LockPayload {
 pub struct WorkspaceLock {
     path: PathBuf,
     pid: u32,
+    _compatibility_guard: Option<Box<WorkspaceLock>>,
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -46,6 +47,11 @@ fn process_alive(pid: u32) -> bool {
 
 impl WorkspaceLock {
     pub fn acquire(lock_path: &Path, workspace_id: &str) -> Result<Self> {
+        let compatibility_guard = if lock_path.file_name().and_then(|name| name.to_str()) == Some(".snekbox.lock") {
+            Some(Box::new(Self::acquire(&lock_path.with_file_name(".mystack.lock"), workspace_id)?))
+        } else {
+            None
+        };
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -63,6 +69,7 @@ impl WorkspaceLock {
                     return Ok(Self {
                         path: lock_path.to_path_buf(),
                         pid: current_pid,
+                        _compatibility_guard: compatibility_guard,
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -106,6 +113,24 @@ impl Drop for WorkspaceLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prevents_legacy_and_current_writers_from_sharing_v1_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join(".mystack.lock");
+        let current = tmp.path().join(".snekbox.lock");
+        let old_guard = WorkspaceLock::acquire(&legacy, "v1").unwrap();
+        assert!(WorkspaceLock::acquire(&current, "v1").is_err());
+        drop(old_guard);
+        let guard = WorkspaceLock::acquire(&current, "v1").unwrap();
+        assert!(current.exists());
+        assert!(legacy.exists());
+        assert!(WorkspaceLock::acquire(&legacy, "v1").is_err());
+        assert!(WorkspaceLock::acquire(&current, "v1").is_err());
+        drop(guard);
+        assert!(!current.exists());
+        assert!(!legacy.exists());
+    }
 
     #[test]
     fn acquires_blocks_second_writer_and_releases_on_drop() {

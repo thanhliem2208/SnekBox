@@ -14,6 +14,7 @@ use std::time::Duration;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const VIP_OFFLINE_SECRET: &str = "aura-snekbox-vip-2026-9f4c8e2a1b7d";
+const LEGACY_VIP_OFFLINE_SECRET: &str = "aura-mystack-vip-2026-9f4c8e2a1b7d";
 pub const VIP_ONLINE_VERIFY_URL: &str = "https://auracode.io.vn/api/verify.php";
 
 const VALID_THEMES: &[&str] = &["dark", "light", "system"];
@@ -310,7 +311,11 @@ fn hash_vip_key(key: &str) -> String {
 }
 
 fn compute_vip_sig(clean_id: &str) -> String {
-    let mut mac = HmacSha256::new_from_slice(VIP_OFFLINE_SECRET.as_bytes())
+    compute_vip_sig_with_secret(clean_id, VIP_OFFLINE_SECRET)
+}
+
+fn compute_vip_sig_with_secret(clean_id: &str, secret: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key size");
     mac.update(clean_id.as_bytes());
     let digest = hex::encode(mac.finalize().into_bytes());
@@ -334,12 +339,17 @@ pub fn generate_offline_vip_key(id: &str) -> Result<String> {
 
 pub fn is_valid_offline_vip_key(key: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^SNEKBOX-([A-Z0-9]{2,16})-([A-F0-9]{12})$").unwrap());
+    let re = RE.get_or_init(|| Regex::new(r"^(?:SNEKBOX|MYSTACK)-([A-Z0-9]{2,16})-([A-F0-9]{12})$").unwrap());
     let trimmed = key.trim().to_ascii_uppercase();
     let Some(caps) = re.captures(&trimmed) else {
         return false;
     };
-    let expected = compute_vip_sig(&caps[1]);
+    let secret = if trimmed.starts_with("MYSTACK-") {
+        LEGACY_VIP_OFFLINE_SECRET
+    } else {
+        VIP_OFFLINE_SECRET
+    };
+    let expected = compute_vip_sig_with_secret(&caps[1], secret);
     let actual = caps[2].as_bytes();
     let exp_bytes = expected.as_bytes();
     if actual.len() != exp_bytes.len() {
@@ -523,6 +533,40 @@ mod tests {
         assert_eq!(s.extra.get("customFutureField"), Some(&json!({ "enabled": true })));
         let serialized = s.to_json().unwrap();
         assert_eq!(serialized.get("customFutureField"), Some(&json!({ "enabled": true })));
+    }
+
+    #[test]
+    fn accepts_legacy_vip_keys_without_rewriting_the_license() {
+        let signature = compute_vip_sig_with_secret("TEAM01", LEGACY_VIP_OFFLINE_SECRET);
+        let key = format!("MYSTACK-TEAM01-{}", signature);
+        let mut settings = Settings::default();
+        settings.vip_key = key.clone();
+        assert!(is_valid_offline_vip_key(&key));
+        assert!(has_vip_access(&settings, None));
+        assert_eq!(settings.vip_key, key);
+        assert!(!is_valid_offline_vip_key(&format!("SNEKBOX-TEAM01-{}", signature)));
+        assert!(!is_valid_offline_vip_key("MYSTACK-TEAM01-000000000000"));
+        assert!(!is_valid_offline_vip_key(&generate_offline_vip_key("TEAM01").unwrap().replace("SNEKBOX-", "MYSTACK-")));
+    }
+
+    #[test]
+    fn preserves_legacy_online_cache_expiration_and_key_binding() {
+        let key = "MYSTACK-TEAM01-123456789ABC";
+        let mut cache = VipCache {
+            valid: true,
+            mode: "online".into(),
+            key_hash: hash_vip_key(key),
+            plan: "vip".into(),
+            expires_at: Some("2999-01-01T00:00:00Z".into()),
+            checked_at: "2026-01-01T00:00:00Z".into(),
+        };
+        assert!(is_online_cache_valid(key, &cache));
+        assert!(!is_online_cache_valid("SNEKBOX-TEAM01-123456789ABC", &cache));
+        cache.expires_at = Some("2000-01-01T00:00:00Z".into());
+        assert!(!is_online_cache_valid(key, &cache));
+        cache.expires_at = None;
+        cache.valid = false;
+        assert!(!is_online_cache_valid(key, &cache));
     }
 
     #[test]
