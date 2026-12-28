@@ -1,0 +1,224 @@
+use crate::AppState;
+use mystack_config::{
+    is_valid_offline_vip_key, load_registry, save_settings, verify_online_vip_key, Settings,
+    VIP_ONLINE_VERIFY_URL,
+};
+use mystack_core::{AppStateSnapshot, HealthReport, IpcResponse};
+use mystack_services::{is_service_installed, prepare_certificates, write_vhosts};
+use mystack_storage::{apply_https, clear_activities, load_sites};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs;
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+pub fn state(st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
+    IpcResponse::ok(st.build_snapshot())
+}
+
+#[tauri::command]
+pub async fn health(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<HealthReport> {
+    if let Err(e) = st.try_begin_busy() {
+        return IpcResponse::err(e);
+    }
+    st.emit_status(&app);
+    let report = st.refresh_health();
+    st.end_busy();
+    st.emit_status(&app);
+    IpcResponse::ok(report)
+}
+
+#[tauri::command]
+pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
+    if let Err(e) = st.try_begin_busy() {
+        return IpcResponse::err(e);
+    }
+    st.emit_status(&app);
+    let res = async {
+        let active = st.manager.lock().await.active_count();
+        if active > 0 {
+            return Err("Dừng dịch vụ trước khi nạp lại manifest.".to_string());
+        }
+        let reg = load_registry(
+            &st.paths.services_bundled,
+            &st.paths.services_custom,
+            &st.paths.bin,
+        );
+        let by_id = reg.by_id_map();
+        *st.registry.write().unwrap() = reg;
+        st.manager.lock().await.reload_services(by_id);
+        let _ = st.refresh_health();
+        Ok(st.build_snapshot())
+    }
+    .await;
+    st.end_busy();
+    st.emit_status(&app);
+    match res {
+        Ok(snap) => IpcResponse::ok(snap),
+        Err(e) => IpcResponse::err(e),
+    }
+}
+
+#[tauri::command]
+pub async fn set_settings(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    value: Value,
+) -> IpcResponse<Value> {
+    if let Err(e) = st.try_begin_busy() {
+        return IpcResponse::err(e);
+    }
+    st.emit_status(&app);
+    let res = async {
+        let current = st.settings.read().unwrap().clone();
+        let next = current.merge_patch(&value).map_err(|e| e.to_string())?;
+
+        let ui_only: HashSet<&str> = [
+            "vipKey",
+            "theme",
+            "compactMode",
+            "sidebarCollapsed",
+            "pinnedNav",
+            "defaultEditor",
+            "customEditorPath",
+            "autoRestartServices",
+            "backupRetention",
+            "lastView",
+        ]
+        .into_iter()
+        .collect();
+
+        let cur_json = current.to_json().map_err(|e| e.to_string())?;
+        let next_json = next.to_json().map_err(|e| e.to_string())?;
+        let changed: Vec<String> = next_json
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, v)| cur_json.get(*k) != Some(*v))
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let ui_only_change = changed.iter().all(|k| ui_only.contains(k.as_str()));
+        let vip_changed = changed.iter().any(|k| k == "vipKey" || k == "vipVerifyUrl");
+
+        if !ui_only_change && st.manager.lock().await.active_count() > 0 {
+            return Err("Dừng dịch vụ trước khi đổi cài đặt.".to_string());
+        }
+
+        if vip_changed {
+            let trimmed = next.vip_key.trim();
+            let cache_file = st.paths.vip_cache_file();
+            if trimmed.is_empty() || is_valid_offline_vip_key(trimmed) {
+                *st.vip_cache.write().unwrap() = None;
+                let _ = fs::remove_file(&cache_file);
+            } else {
+                let verify_url = if next.vip_verify_url.trim().is_empty() {
+                    VIP_ONLINE_VERIFY_URL.to_string()
+                } else {
+                    next.vip_verify_url.trim().to_string()
+                };
+                let cache = verify_online_vip_key(trimmed, &verify_url, Some(&cache_file))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                *st.vip_cache.write().unwrap() = Some(cache);
+            }
+        }
+
+        if !ui_only_change {
+            let reg = st.registry.read().unwrap().clone();
+            let by_id = reg.by_id_map();
+            if !by_id.get(&next.php_runtime).map(|m| m.is_php()).unwrap_or(false) {
+                return Err("Chọn phiên bản PHP đã đăng ký.".to_string());
+            }
+            let db_svc = by_id
+                .get(&next.database_server)
+                .ok_or_else(|| "Chọn kiểu máy chủ database hợp lệ.".to_string())?;
+            if db_svc.kind.as_deref() != Some("mysql-compatible") {
+                return Err("Chọn kiểu máy chủ database hợp lệ.".to_string());
+            }
+            if next.database_server != current.database_server
+                && !is_service_installed(db_svc, &next, &st.paths.root)
+            {
+                return Err("Cài kiểu máy chủ đã chọn trước khi lưu.".to_string());
+            }
+            for id in &next.autostart {
+                let ok = by_id
+                    .get(id)
+                    .map(|m| m.is_runnable_service())
+                    .unwrap_or(false);
+                if !ok {
+                    return Err("Autostart chỉ nhận id dịch vụ đã đăng ký.".to_string());
+                }
+            }
+            let sites_loaded =
+                apply_https(load_sites(&st.paths, &next).map_err(|e| e.to_string())?, &next);
+            let _ = prepare_certificates(&st.paths, &sites_loaded);
+            let _ = write_vhosts(&st.paths, &next, &by_id, None);
+        }
+
+        let saved = save_settings(&st.paths.settings_file(), &next).map_err(|e| e.to_string())?;
+        *st.settings.write().unwrap() = saved.clone();
+        saved.to_json().map_err(|e| e.to_string())
+    }
+    .await;
+
+    st.end_busy();
+    st.emit_status(&app);
+    match res {
+        Ok(data) => IpcResponse::ok(data),
+        Err(e) => IpcResponse::err(e),
+    }
+}
+
+#[tauri::command]
+pub async fn reset_module(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    module: String,
+) -> IpcResponse<Value> {
+    let mut next = st.settings.read().unwrap().clone();
+    let defaults = Settings::default();
+    match module.as_str() {
+        "ui" => {
+            next.theme = defaults.theme;
+            next.compact_mode = false;
+            next.sidebar_collapsed = false;
+            next.pinned_nav = Vec::new();
+            match save_settings(&st.paths.settings_file(), &next) {
+                Ok(saved) => {
+                    *st.settings.write().unwrap() = saved.clone();
+                    st.emit_status(&app);
+                    IpcResponse::ok(saved.to_json().unwrap_or(Value::Null))
+                }
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        "ports" => {
+            if st.manager.lock().await.active_count() > 0 {
+                return IpcResponse::err("Dừng dịch vụ trước khi đặt lại cổng.");
+            }
+            next.apache_port = defaults.apache_port;
+            next.apache_ssl_port = defaults.apache_ssl_port;
+            next.mysql_port = defaults.mysql_port;
+            match save_settings(&st.paths.settings_file(), &next) {
+                Ok(saved) => {
+                    *st.settings.write().unwrap() = saved.clone();
+                    st.emit_status(&app);
+                    IpcResponse::ok(saved.to_json().unwrap_or(Value::Null))
+                }
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        "activity" => {
+            let _ = clear_activities(&st.paths.activity_file());
+            IpcResponse::ok(Value::Bool(true))
+        }
+        _ => IpcResponse::err("Module không hợp lệ."),
+    }
+}
+
+#[tauri::command]
+pub async fn quit(app: AppHandle, st: State<'_, AppState>) -> IpcResponse<bool> {
+    st.shutdown_and_exit(&app).await;
+    IpcResponse::ok(true)
+}

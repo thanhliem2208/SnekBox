@@ -1,0 +1,4 @@
+target/
+.dev-workspace/
+tests/fixtures/.generated/
+apps/desktop/src-tauri/gen/

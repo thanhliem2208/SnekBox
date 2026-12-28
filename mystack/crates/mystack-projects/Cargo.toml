@@ -1,0 +1,25 @@
+[package]
+name = "mystack-projects"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mystack-core.workspace = true
+mystack-config.workspace = true
+mystack-storage.workspace = true
+mystack-services.workspace = true
+mystack-database.workspace = true
+mystack-git.workspace = true
+mystack-terminal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand.workspace = true
+uuid.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
