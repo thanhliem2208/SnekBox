@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" alt="MyStack Logo" width="84" />
+  <img src="assets/icon.png" alt="SnekBox Logo" width="84" />
 </p>
 
-<h1 align="center">MyStack — Portable Local Dev Suite cho Windows</h1>
+<h1 align="center">SnekBox — Portable Local Dev Suite cho Windows</h1>
 
 <p align="center">
   Ứng dụng quản lý môi trường phát triển web local gọn nhẹ, chạy portable trên Windows với Apache, đa phiên bản PHP, MySQL/MariaDB, Virtual Host HTTPS và công cụ khởi tạo dự án siêu tốc.

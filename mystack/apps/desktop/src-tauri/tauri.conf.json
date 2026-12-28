@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MyStack",
+  "productName": "SnekBox",
   "version": "2.0.0",
   "identifier": "com.mystack.desktop",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "MyStack 2.0",
+        "title": "SnekBox 2.0",
         "width": 1280,
         "height": 820,
         "minWidth": 960,

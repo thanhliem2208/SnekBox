@@ -33,7 +33,7 @@ keyForm?.addEventListener('submit', async event => {
     }
     keyText.textContent = data.key;
     keyResult.hidden = false;
-    copyStatus.textContent = 'Mở MyStack → Cài đặt → dán vào ô Key VIP và bấm Lưu cài đặt.';
+    copyStatus.textContent = 'Mở SnekBox → Cài đặt → dán vào ô Key VIP và bấm Lưu cài đặt.';
   } catch (err) {
     keyError.textContent = err.message;
     keyError.hidden = false;

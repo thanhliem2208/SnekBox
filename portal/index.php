@@ -17,8 +17,8 @@ $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' :
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 $path = strtok($_SERVER['REQUEST_URI'] ?? '/', '?') ?: '/';
 $canonicalUrl = $scheme . '://' . $host . $path;
-$pageTitle = 'MyStack v0.4.1 — Môi trường Dev Web Local Portable cho Windows & Cổng Key VIP';
-$pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên bản PHP (8.2–8.4), MariaDB/MySQL, Virtual Host HTTPS, tạo nhanh dự án, đa ngôn ngữ DB và Deploy FTP lên host.';
+$pageTitle = 'SnekBox v0.4.1 — Môi trường Dev Web Local Portable cho Windows & Cổng Key VIP';
+$pageDesc = 'Tải SnekBox Portable cho Windows: tích hợp Apache, đa phiên bản PHP (8.2–8.4), MariaDB/MySQL, Virtual Host HTTPS, tạo nhanh dự án, đa ngôn ngữ DB và Deploy FTP lên host.';
 ?>
 <!doctype html>
 <html class="portal-doc" lang="vi">
@@ -27,12 +27,12 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
   <meta class="portal-meta" name="viewport" content="width=device-width, initial-scale=1">
   <title class="portal-title"><?php echo htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8'); ?></title>
   <meta class="portal-meta" name="description" content="<?php echo htmlspecialchars($pageDesc, ENT_QUOTES, 'UTF-8'); ?>">
-  <meta class="portal-meta" name="keywords" content="MyStack, local dev windows, apache php mysql portable, virtual host https, deploy ftp, phpmyadmin, nasani">
+  <meta class="portal-meta" name="keywords" content="SnekBox, local dev windows, apache php mysql portable, virtual host https, deploy ftp, phpmyadmin, nasani">
   <meta class="portal-meta" name="robots" content="index, follow">
   <link class="portal-link" rel="canonical" href="<?php echo htmlspecialchars($canonicalUrl, ENT_QUOTES, 'UTF-8'); ?>">
   <meta class="portal-meta" property="og:type" content="website">
   <meta class="portal-meta" property="og:locale" content="vi_VN">
-  <meta class="portal-meta" property="og:site_name" content="MyStack">
+  <meta class="portal-meta" property="og:site_name" content="SnekBox">
   <meta class="portal-meta" property="og:title" content="<?php echo htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8'); ?>">
   <meta class="portal-meta" property="og:description" content="<?php echo htmlspecialchars($pageDesc, ENT_QUOTES, 'UTF-8'); ?>">
   <meta class="portal-meta" property="og:url" content="<?php echo htmlspecialchars($canonicalUrl, ENT_QUOTES, 'UTF-8'); ?>">
@@ -47,7 +47,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
     "@graph": [
       {
         "@type": "SoftwareApplication",
-        "name": "MyStack",
+        "name": "SnekBox",
         "operatingSystem": "Windows 10, Windows 11 (x64)",
         "applicationCategory": "DeveloperApplication",
         "softwareVersion": "0.4.1",
@@ -63,7 +63,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "MyStack Portable có cần cài đặt vào hệ thống Windows không?",
+            "name": "SnekBox Portable có cần cài đặt vào hệ thống Windows không?",
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "Không. Bạn chỉ cần tải file .exe đặt vào thư mục bất kỳ và chạy trực tiếp, toàn bộ dữ liệu nằm gọn trong thư mục đó."
@@ -79,10 +79,10 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
           },
           {
             "@type": "Question",
-            "name": "Làm sao để kích hoạt Key VIP trong MyStack?",
+            "name": "Làm sao để kích hoạt Key VIP trong SnekBox?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Tạo Key VIP tại mục Lấy Key VIP trên trang này, sau đó mở MyStack, vào Cài đặt, dán key vào ô Key VIP và bấm Lưu cài đặt."
+              "text": "Tạo Key VIP tại mục Lấy Key VIP trên trang này, sau đó mở SnekBox, vào Cài đặt, dán key vào ô Key VIP và bấm Lưu cài đặt."
             }
           }
         ]
@@ -96,7 +96,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
     <div class="site-header__inner">
       <a class="brand-link" href="#top">
         <span class="brand-link__dot" aria-hidden="true"></span>
-        <span class="brand-link__name">MyStack</span>
+        <span class="brand-link__name">SnekBox</span>
         <span class="brand-link__ver">v0.4.1</span>
       </a>
       <nav class="main-nav" aria-label="Điều hướng chính">
@@ -120,14 +120,14 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
           <div class="hero-actions">
             <?php if ($downloadFile !== '') : ?>
               <a class="btn-primary" href="<?php echo htmlspecialchars($downloadFile, ENT_QUOTES, 'UTF-8'); ?>" download>
-                <span class="btn-primary__text">Tải MyStack Portable (.exe)</span>
+                <span class="btn-primary__text">Tải SnekBox Portable (.exe)</span>
                 <?php if ($downloadSize !== '') : ?>
                   <span class="btn-primary__meta"><?php echo htmlspecialchars($downloadSize, ENT_QUOTES, 'UTF-8'); ?></span>
                 <?php endif; ?>
               </a>
             <?php else : ?>
               <button class="btn-primary" type="button" id="missing-build-btn">
-                <span class="btn-primary__text">Tải MyStack Portable (.exe)</span>
+                <span class="btn-primary__text">Tải SnekBox Portable (.exe)</span>
               </button>
             <?php endif; ?>
             <a class="btn-secondary" href="#get-key">Lấy Key VIP</a>
@@ -137,7 +137,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
 
         <div class="console-card" aria-label="Xem trước trạng thái hệ thống">
           <div class="console-card__bar">
-            <span class="console-card__title">MyStack Runtime</span>
+            <span class="console-card__title">SnekBox Runtime</span>
             <span class="console-card__pill">Online</span>
           </div>
           <div class="console-card__rows">
@@ -228,7 +228,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
               <code class="key-result__code" id="issued-key-text"></code>
               <button class="btn-secondary btn-secondary--sm" id="copy-key-btn" type="button">Sao chép</button>
             </div>
-            <p class="key-result__hint" id="copy-status">Mở MyStack → Cài đặt → dán vào ô Key VIP và bấm Lưu cài đặt.</p>
+            <p class="key-result__hint" id="copy-status">Mở SnekBox → Cài đặt → dán vào ô Key VIP và bấm Lưu cài đặt.</p>
           </div>
           <p class="key-error" id="key-error" hidden></p>
         </div>
@@ -276,7 +276,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
         <article class="step-card">
           <span class="step-card__num">01</span>
           <h3 class="step-card__title">Tải bản Portable</h3>
-          <p class="step-card__desc">Tải file .exe và đặt vào thư mục bạn muốn dùng (ví dụ D:\MyStack). Không cần cài đặt vào hệ thống.</p>
+          <p class="step-card__desc">Tải file .exe và đặt vào thư mục bạn muốn dùng (ví dụ D:\SnekBox). Không cần cài đặt vào hệ thống.</p>
         </article>
         <article class="step-card">
           <span class="step-card__num">02</span>
@@ -286,7 +286,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
         <article class="step-card">
           <span class="step-card__num">03</span>
           <h3 class="step-card__title">Nhập Key VIP</h3>
-          <p class="step-card__desc">Lấy Key VIP ở phía trên, dán vào mục Cài đặt trong MyStack để bật tính năng Deploy FTP.</p>
+          <p class="step-card__desc">Lấy Key VIP ở phía trên, dán vào mục Cài đặt trong SnekBox để bật tính năng Deploy FTP.</p>
         </article>
       </div>
     </section>
@@ -314,7 +314,7 @@ $pageDesc = 'Tải MyStack Portable cho Windows: tích hợp Apache, đa phiên 
 
   <footer class="site-footer">
     <div class="site-footer__inner">
-      <span class="site-footer__brand">MyStack Local Dev Suite</span>
+      <span class="site-footer__brand">SnekBox Local Dev Suite</span>
       <span class="site-footer__meta">Portable Windows Build · v0.4.1</span>
     </div>
   </footer>

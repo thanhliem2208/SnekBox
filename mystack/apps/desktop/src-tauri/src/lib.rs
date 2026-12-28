@@ -748,5 +748,5 @@ pub fn run() {
             ipc::devtools::check_update,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running MyStack desktop application");
+        .expect("error while running SnekBox desktop application");
 }

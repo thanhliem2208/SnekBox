@@ -585,7 +585,7 @@ pub async fn export_profile(app: AppHandle, st: State<'_, AppState>) -> IpcRespo
         .file()
         .set_directory(&st.paths.root)
         .set_file_name("mystack-profile.json")
-        .add_filter("MyStack profile", &["json"])
+        .add_filter("SnekBox profile", &["json"])
         .blocking_save_file();
     let Some(target) = picked else {
         return IpcResponse::ok(None);
@@ -625,7 +625,7 @@ pub async fn preview_profile(app: AppHandle, st: State<'_, AppState>) -> IpcResp
     let picked = app
         .dialog()
         .file()
-        .add_filter("MyStack profile", &["json"])
+        .add_filter("SnekBox profile", &["json"])
         .blocking_pick_file();
     let Some(file) = picked else {
         return IpcResponse::ok(None);

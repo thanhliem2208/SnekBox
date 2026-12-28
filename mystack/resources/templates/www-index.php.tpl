@@ -36,7 +36,7 @@ foreach (scandir(__DIR__) ?: [] as $entry) {
 <head class="doc__head">
   <meta class="doc__meta" charset="utf-8">
   <meta class="doc__meta" name="viewport" content="width=device-width, initial-scale=1">
-  <title class="doc__title">MyStack · Localhost</title>
+  <title class="doc__title">SnekBox · Localhost</title>
   <style class="doc__style">
     .doc {
       color-scheme: dark;
@@ -339,7 +339,7 @@ foreach (scandir(__DIR__) ?: [] as $entry) {
     <header class="navbar">
       <div class="brand">
         <span class="brand__mark" aria-hidden="true"></span>
-        <strong class="brand__name">MyStack</strong>
+        <strong class="brand__name">SnekBox</strong>
       </div>
       <div class="nav-actions">
         <span class="badge"><span class="badge__dot" aria-hidden="true"></span>Localhost Online</span>
@@ -397,7 +397,7 @@ foreach (scandir(__DIR__) ?: [] as $entry) {
         <?php endforeach; ?>
       </div>
       <?php else: ?>
-      <p class="empty-note">Chưa có dự án nào trong <code class="code">www</code>. Bấm <strong class="card__label">+ Tạo site</strong> trong ứng dụng MyStack để tạo mới từ mẫu hoặc file <code class="code">.zip</code>.</p>
+      <p class="empty-note">Chưa có dự án nào trong <code class="code">www</code>. Bấm <strong class="card__label">+ Tạo site</strong> trong ứng dụng SnekBox để tạo mới từ mẫu hoặc file <code class="code">.zip</code>.</p>
       <?php endif; ?>
     </section>
 

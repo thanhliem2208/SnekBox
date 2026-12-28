@@ -61,7 +61,7 @@ async function runHealth({ paths, settings, services, manager, hostsPath }, depe
       const running = manager?.state(service.id) === 'running';
       const free = Number.isInteger(port) && port > 0 && port <= 65535 && await (dependencies.checkPort || checkPort)(port);
       const pid = listeners.find(item => item.port === port)?.pid;
-      results.push({ id: `${service.id}:${port}`, title: `${service.name || service.id} · cổng ${port}`, ok: running || free, detail: running ? 'Dịch vụ đang chạy trong MyStack.' : free ? 'Cổng sẵn sàng.' : `Cổng bị chiếm${pid ? ' bởi PID ' + pid : ''}. Dừng chương trình đó hoặc đổi cổng.` });
+      results.push({ id: `${service.id}:${port}`, title: `${service.name || service.id} · cổng ${port}`, ok: running || free, detail: running ? 'Dịch vụ đang chạy trong SnekBox.' : free ? 'Cổng sẵn sàng.' : `Cổng bị chiếm${pid ? ' bởi PID ' + pid : ''}. Dừng chương trình đó hoặc đổi cổng.` });
     }
   }
   for (const id of usedPhp) if (!services.some(service => service.id === id && service.kind === 'php')) results.push({ id, title: id, ok: false, detail: 'Thiếu manifest PHP được cấu hình. Khôi phục manifest hoặc chọn PHP khác.' });

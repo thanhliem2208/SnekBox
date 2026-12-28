@@ -16,10 +16,10 @@ function exportProfile(file, data) {
 function importProfile(file) {
   if (fs.statSync(file).size > 1024 * 1024) throw new Error('Profile vượt quá giới hạn 1 MB.');
   const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!profile || profile.format !== format || profile.version !== 1) throw new Error('Unsupported MyStack profile');
-  if (!profile.settings || typeof profile.settings !== 'object' || Array.isArray(profile.settings) || !Array.isArray(profile.services)) throw new Error('Invalid MyStack profile');
-  if (profile.sites !== undefined && (!profile.sites || typeof profile.sites !== 'object' || Array.isArray(profile.sites))) throw new Error('Invalid MyStack sites');
-  if (profile.services.some(service => typeof service !== 'string' && (!service || typeof service !== 'object' || typeof service.id !== 'string'))) throw new Error('Invalid MyStack service');
+  if (!profile || profile.format !== format || profile.version !== 1) throw new Error('Unsupported SnekBox profile');
+  if (!profile.settings || typeof profile.settings !== 'object' || Array.isArray(profile.settings) || !Array.isArray(profile.services)) throw new Error('Invalid SnekBox profile');
+  if (profile.sites !== undefined && (!profile.sites || typeof profile.sites !== 'object' || Array.isArray(profile.sites))) throw new Error('Invalid SnekBox sites');
+  if (profile.services.some(service => typeof service !== 'string' && (!service || typeof service !== 'object' || typeof service.id !== 'string'))) throw new Error('Invalid SnekBox service');
   return validateProfile(profile);
 }
 

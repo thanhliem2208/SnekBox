@@ -18,7 +18,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("mystack-tray")
         .menu(&menu)
-        .tooltip("MyStack 2.0")
+        .tooltip("SnekBox 2.0")
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             match id {

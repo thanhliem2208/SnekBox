@@ -19,8 +19,8 @@ $indexPath = Join-Path $TargetUi "index.html"
 $html = [System.IO.File]::ReadAllText($indexPath, [System.Text.Encoding]::UTF8)
 
 $html = $html.Replace(
-  "<title class=`"document__title`">MyStack 1.0</title>",
-  "<title class=`"document__title`">MyStack 2.0 (Rust + Tauri)</title>"
+  "<title class=`"document__title`">SnekBox 1.0</title>",
+  "<title class=`"document__title`">SnekBox 2.0 (Rust + Tauri)</title>"
 )
 $html = $html.Replace(
   "<span class=`"brand__badge`">v1.0</span>",

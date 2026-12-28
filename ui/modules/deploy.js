@@ -619,7 +619,7 @@
 
     document.querySelector('#deploy-confirm-db-note').textContent = opts.backupBeforeOverwrite
       ? 'Hệ thống sẽ tận dụng bản remote đã tải khi kiểm tra xung đột để sao lưu trước khi ghi đè (không tải hai lần). Rollback chỉ áp dụng cho file, KHÔNG hoàn tác DB.'
-      : 'Đang tắt sao lưu bản gốc trước khi ghi đè — phiên này sẽ không tạo bản Rollback trong MyStack.';
+      : 'Đang tắt sao lưu bản gốc trước khi ghi đè — phiên này sẽ không tạo bản Rollback trong SnekBox.';
 
     document.querySelector('#deploy-confirm-lists').replaceChildren(
       buildSelectableCard('File mới', newFiles, 'Không có file mới.'),

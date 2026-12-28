@@ -2,6 +2,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, ipcMain, shell, Menu, Tray, dialog, Notification } = require('electron');
+app.setName('SnekBox');
+if (process.platform === 'win32') app.setAppUserModelId('com.mystack.local');
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
@@ -260,7 +262,7 @@ function serviceProfile() {
   return registry.services.map(({ source, ...service }) => source && path.dirname(source) === paths.servicesCustom ? service : service.id);
 }
 async function openProfile() {
-  const result = await dialog.showOpenDialog(windowInstance, { properties: ['openFile'], filters: [{ name: 'MyStack profile', extensions: ['json'] }] });
+  const result = await dialog.showOpenDialog(windowInstance, { properties: ['openFile'], filters: [{ name: 'SnekBox profile', extensions: ['json'] }] });
   if (result.canceled) return null;
   pendingProfile = getProfile().importProfile(result.filePaths[0]);
   const preview = getProfile().previewProfile(pendingProfile, new Set(registry.services.filter(isInstalled).map(service => service.id)));
@@ -402,7 +404,7 @@ async function syncHostsAll() {
   vhosts.updateHosts(current, siteData);
   await syncHosts(hostsPath, vhosts.hostsBlock(siteData));
   const status = vhosts.hostsStatus(fs.readFileSync(hostsPath, 'utf8'), siteData);
-  if (status.some(item => item.status !== 'ready')) throw new Error('Đã cập nhật block MyStack nhưng có domain trùng ngoài block. Hãy sửa các dòng hosts xung đột.');
+  if (status.some(item => item.status !== 'ready')) throw new Error('Đã cập nhật block SnekBox nhưng có domain trùng ngoài block. Hãy sửa các dòng hosts xung đột.');
   return status;
 }
 function registerIpc() {
@@ -410,7 +412,7 @@ function registerIpc() {
   ipcMain.handle('health', respond(() => exclusive(refreshHealth)));
   ipcMain.handle('registry:reload', respond(() => exclusive(async () => { reloadRegistry(); await refreshHealth(); return state(); })));
   ipcMain.handle('profile:export', respond(async () => {
-    const result = await dialog.showSaveDialog(windowInstance, { defaultPath: path.join(paths.root, 'mystack-profile.json'), filters: [{ name: 'MyStack profile', extensions: ['json'] }] });
+    const result = await dialog.showSaveDialog(windowInstance, { defaultPath: path.join(paths.root, 'mystack-profile.json'), filters: [{ name: 'SnekBox profile', extensions: ['json'] }] });
     if (result.canceled) return null;
     getProfile().exportProfile(result.filePath, { settings, sites: fs.existsSync(paths.sites) ? JSON.parse(fs.readFileSync(paths.sites, 'utf8')) : {}, services: serviceProfile() });
     return result.filePath;
@@ -951,7 +953,7 @@ function registerIpc() {
           activityMod.appendActivity(paths.activity, { category: 'deploy', action: 'Deploy Hosting', target: projectName, status: status === 'ok' ? 'ok' : 'warn' });
           try {
             if (Notification.isSupported() && (!windowInstance || !windowInstance.isFocused())) {
-              new Notification({ title: 'MyStack Deploy hoàn tất', body: `Đã đẩy ${projectName} lên host.` }).show();
+              new Notification({ title: 'SnekBox Deploy hoàn tất', body: `Đã đẩy ${projectName} lên host.` }).show();
             }
           } catch {}
           return {
@@ -1144,9 +1146,9 @@ function createWindow(showNow = false) {
 function trayAction(action) { exclusive(action).catch(error => { showWindow(); send('notice', error.message); }); }
 function createTray() {
   tray = new Tray(path.join(__dirname, 'assets', 'icon.ico'));
-  tray.setToolTip('MyStack');
+  tray.setToolTip('SnekBox');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Mở MyStack', click: showWindow }, { type: 'separator' },
+    { label: 'Mở SnekBox', click: showWindow }, { type: 'separator' },
     { label: 'Chạy tất cả', click: () => trayAction(startAll) },
     { label: 'Dừng tất cả', click: () => trayAction(() => manager.stopAll()) },
     { type: 'separator' }, { label: 'Thoát', click: () => app.quit() }
@@ -1159,7 +1161,7 @@ else {
   app.whenReady().then(async () => {
     paths.ensureData(); settings = loadSettings(paths.settings); vipCache = loadVipCache(path.join(paths.data, 'vip-license.json')); migrateAllLegacyDirs(); syncLoginItem(settings.launchAtLogin); registry = loadRegistry(paths);
     services = new Map(registry.services.map(service => [service.id, service]));
-    try { await cleanupOrphans(paths.processes, paths.bin); } catch (error) { throw new Error('Không dọn được tiến trình cũ. Đóng các tiến trình MyStack còn chạy rồi mở lại: ' + error.message); }
+    try { await cleanupOrphans(paths.processes, paths.bin); } catch (error) { throw new Error('Không dọn được tiến trình cũ. Đóng các tiến trình SnekBox còn chạy rồi mở lại: ' + error.message); }
     manager = new ServiceManager({
       paths,
       services,
@@ -1214,7 +1216,7 @@ else {
       if (startupNotice || !vc.ok) showWindow();
     });
     backupScheduler.start();
-  }).catch(error => { dialog.showErrorBox('MyStack', error.message); quitReady = true; app.quit(); });
+  }).catch(error => { dialog.showErrorBox('SnekBox', error.message); quitReady = true; app.quit(); });
   app.on('before-quit', event => {
     if (quitReady) return;
     if (quitting) return;

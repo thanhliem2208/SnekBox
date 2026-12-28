@@ -254,7 +254,7 @@ const TOOL_CATALOG = [
   },
   {
     name: 'trust_ca',
-    description: 'Tin cậy chứng chỉ SSL gốc (CA) của MyStack',
+    description: 'Tin cậy chứng chỉ SSL gốc (CA) của SnekBox',
     args: '{}',
     readOnly: false,
     requiresConfirmation: false,
@@ -1065,8 +1065,8 @@ function buildGeminiTools() {
 
 function buildLlmSystemPrompt(contextSummary, includeTextSchema = false) {
   const lines = [
-    'Bạn là Trợ lý AI tích hợp trong ứng dụng MyStack (Local Dev Suite).',
-    'Hãy sử dụng tool khi cần đọc dữ liệu hệ thống hoặc thực thi thao tác trên MyStack.',
+    'Bạn là Trợ lý AI tích hợp trong ứng dụng SnekBox (Local Dev Suite).',
+    'Hãy sử dụng tool khi cần đọc dữ liệu hệ thống hoặc thực thi thao tác trên SnekBox.',
     'Trả lời trực tiếp bằng tiếng Việt ngắn gọn, rõ ràng, không rườm rà (có thể dùng **in đậm** hoặc `code`).'
   ];
   if (includeTextSchema) {
@@ -1078,7 +1078,7 @@ function buildLlmSystemPrompt(contextSummary, includeTextSchema = false) {
       toolList
     );
   }
-  lines.push('', 'Ngữ cảnh hiện tại của MyStack:', contextSummary);
+  lines.push('', 'Ngữ cảnh hiện tại của SnekBox:', contextSummary);
   return lines.join('\n');
 }
 

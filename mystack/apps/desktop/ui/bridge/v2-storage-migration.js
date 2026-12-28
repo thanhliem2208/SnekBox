@@ -146,7 +146,7 @@
     const dstInput = el('input', 'field field--compact v2-mig-field-row__input');
     dstInput.id = 'v2-mig-dst';
     dstInput.type = 'text';
-    dstInput.placeholder = 'Ví dụ: D:\\MyStackV2';
+    dstInput.placeholder = 'Ví dụ: D:\\SnekBoxV2';
     const dstBrowse = el('button', 'button button--compact v2-mig-browse', 'Chọn...');
     dstBrowse.type = 'button';
     dstBrowse.addEventListener('click', () => pickDirectoryInto(dstInput));

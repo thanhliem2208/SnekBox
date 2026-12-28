@@ -129,24 +129,11 @@
 }
 
 .brand__mark {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  padding: 0.68em;
-  border-radius: 11px;
-  background: linear-gradient(135deg, #c4b5fd, #7c3aed);
-  color: #0e0920;
-  box-shadow: 0 6px 20px rgba(124, 58, 237, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35);
-}
-
-.brand__mark::before {
-  content: "";
-  inline-size: 0.72em;
-  block-size: 0.72em;
-  border: 2px solid currentColor;
-  border-radius: 3px;
-  transform: rotate(45deg);
-  box-shadow: 3px 3px 0 -1px currentColor;
+  display: block;
+  flex: 0 0 2.5rem;
+  max-width: 2.5rem;
+  height: auto;
+  object-fit: contain;
 }
 
 .brand__meta {

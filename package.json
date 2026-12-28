@@ -1,5 +1,5 @@
 {
-  "name": "mystack",
+  "name": "snekbox",
   "version": "1.0.0",
   "private": true,
   "description": "Portable local development environment manager",
@@ -20,7 +20,7 @@
   },
   "build": {
     "appId": "com.mystack.local",
-    "productName": "MyStack",
+    "productName": "SnekBox",
     "asar": true,
     "compression": "normal",
     "directories": {
@@ -46,7 +46,7 @@
       "icon": "assets/icon.ico"
     },
     "portable": {
-      "artifactName": "MyStack-${version}-portable.exe",
+      "artifactName": "SnekBox-${version}-portable.exe",
       "requestExecutionLevel": "user"
     }
   }
