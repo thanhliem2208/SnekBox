@@ -34,6 +34,7 @@ export const selectDashboardServices = (services = [], settings = {}) => {
   return services.filter(s => {
     if (!s) return false;
     if (s.type === 'service') {
+      if (!s.installed) return false;
       if ((s.id === 'mysql' || s.id === 'mariadb') && s.id !== dbServer) {
         return s.state === 'running';
       }

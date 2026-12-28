@@ -8,7 +8,24 @@ Ngày đối chiếu: 28/12/2026.
 - **Tài nguyên (`services/*.json`, `templates/*`):** Khớp **100%** giữa bản gốc và `snekbox/resources/`.
 - **Khoảng cách thực tế:** Nhiều module Rust đã có bộ khung nhưng còn **lệch cấu trúc payload JSON** với UI, **bỏ qua tham số**, hoặc **rút gọn logic xử lý** so với Electron cũ.
 
-## Phân chia 5 giai đoạn hoàn thiện
+## Cập nhật trạng thái rà soát (28/12/2026)
+
+Các mục dưới đây đã được đối chiếu và xác nhận **đã hoàn thiện** trong mã nguồn Rust + Tauri hiện tại:
+- [x] `config_path_map()` đã bao gồm khóa `'hosts'` (`snekbox/apps/desktop/src-tauri/src/lib.rs`).
+- [x] `open_site` mở thư mục dự án bằng `open_path(&site.directory)` (`snekbox/apps/desktop/src-tauri/src/ipc/system.rs`).
+- [x] `open_editor` gọi `snekbox_projects::open_in_editor` và hỗ trợ `'antigravity'` (`snekbox/crates/snekbox-projects/src/editor.rs`).
+- [x] `JobQueue` đã có `has_running()` (`snekbox/crates/snekbox-storage/src/jobs.rs`).
+- [x] `compare_schemas` đã trả `missingInB` (`snekbox/crates/snekbox-database/src/client.rs`).
+- [x] `check_remote_database` và `sync_database_to_host` (`direct_mysql`) đã có trong `snekbox/crates/snekbox-deploy/src/deploy.rs`.
+- [x] `autoRestartServices` đã nối trong vòng lặp nền `bg_handle` (ghi activity, giới hạn 3 lần/5 phút, cập nhật `startup_notice`).
+- [x] `launchAtLogin` đã nối trong `set_settings` và `apply_launch_at_login` (Windows Run registry key `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- [x] Autostart trong `lib.rs` đã ghi activity và cập nhật `startup_notice` khi có dịch vụ khởi động lỗi.
+- [x] `export_diagnostics` trong `ipc/system.rs` đọc phiên bản động từ `env!("CARGO_PKG_VERSION")` thay vì hardcode `"2.0.0"`.
+
+Các việc bên ngoài code app còn lại:
+- [ ] Triển khai bản cập nhật `portal/api/verify.php` lên hosting để máy chủ xác thực VIP nhận cả tiền tố `MYSTACK-...` và `SNEKBOX-...`.
+
+## Phân chia 5 giai đoạn hoàn thiện (ghi chú đối chiếu gốc)
 
 ### Giai đoạn 1 — Chống mất dữ liệu & sửa lỗi lõi (Core UI-Crash)
 - **Sites / System / Services / Terminal / Git:**

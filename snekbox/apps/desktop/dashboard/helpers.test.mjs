@@ -63,7 +63,7 @@ test('selectDashboardServices and countServiceScope respect DB selection and act
   ];
 
   const selected = selectDashboardServices(all, settings).map(s => s.id);
-  assert.deepEqual(selected, ['apache', 'mariadb', 'redis', 'php84', 'node22']);
+  assert.deepEqual(selected, ['apache', 'mariadb', 'php84', 'node22']);
 
   const scope = countServiceScope(selected.map(id => all.find(s => s.id === id)).filter(s => s.type === 'service'), settings);
   assert.deepEqual(scope, { running: 2, total: 2 });

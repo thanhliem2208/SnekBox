@@ -82,6 +82,7 @@ pub async fn set_settings(
             "defaultEditor",
             "customEditorPath",
             "autoRestartServices",
+            "launchAtLogin",
             "backupRetention",
             "lastView",
         ]
@@ -157,6 +158,9 @@ pub async fn set_settings(
         }
 
         let saved = save_settings(&st.paths.settings_file(), &next).map_err(|e| e.to_string())?;
+        if changed.iter().any(|k| k == "launchAtLogin") {
+            crate::apply_launch_at_login(saved.launch_at_login)?;
+        }
         *st.settings.write().unwrap() = saved.clone();
         saved.to_json().map_err(|e| e.to_string())
     }

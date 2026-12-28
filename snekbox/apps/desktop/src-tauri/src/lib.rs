@@ -16,7 +16,8 @@ use snekbox_services::{
     is_service_installed, remember_processes, run_health, ServiceManager,
 };
 use snekbox_storage::{
-    apply_https, load_sites, JobQueue, JobSpec, LayoutMode, WorkspaceLock, WorkspacePaths,
+    append_activity, apply_https, load_sites, JobQueue, JobSpec, LayoutMode, WorkspaceLock,
+    WorkspacePaths,
 };
 use snekbox_terminal::TerminalHub;
 use std::collections::HashMap;
@@ -24,10 +25,47 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let value = format!("\"{}\"", exe.display());
+            let out = std::process::Command::new("reg")
+                .args(["add", run_key, "/v", "SnekBox", "/t", "REG_SZ", "/d", &value, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Không thể đăng ký khởi động cùng Windows: {}", e))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    "Không thể đăng ký khởi động cùng Windows.".into()
+                } else {
+                    err
+                });
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", run_key, "/v", "SnekBox", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
 
 pub struct AppState {
     pub paths: WorkspacePaths,
@@ -448,6 +486,7 @@ pub fn run() {
 
             let bg_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
+                let mut restart_attempts: HashMap<String, (u32, Instant)> = HashMap::new();
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let st = bg_handle.state::<AppState>();
@@ -459,6 +498,97 @@ pub fn run() {
                         mgr.poll_exited_children()
                     };
                     if !exited.is_empty() {
+                        let (auto_restart, settings, db_server) = {
+                            let s = st.settings.read().unwrap().clone();
+                            (s.auto_restart_services, s.clone(), s.database_server)
+                        };
+                        let by_id = st.registry.read().unwrap().by_id_map();
+                        for (id, code) in exited {
+                            let crashed = code != Some(0);
+                            if crashed {
+                                let code_text = code
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "không rõ".into());
+                                let _ = append_activity(
+                                    &st.paths.activity_file(),
+                                    "service",
+                                    "Dịch vụ dừng bất thường",
+                                    &format!("{} (mã {})", id, code_text),
+                                    "error",
+                                    "",
+                                );
+                                if auto_restart
+                                    && !st.is_quitting()
+                                    && !(matches!(id.as_str(), "mysql" | "mariadb") && id != db_server)
+                                {
+                                    let installed = by_id
+                                        .get(&id)
+                                        .map(|svc| {
+                                            svc.is_runnable_service()
+                                                && is_service_installed(svc, &settings, &st.paths.root)
+                                        })
+                                        .unwrap_or(false);
+                                    if installed {
+                                        let now = Instant::now();
+                                        let entry = restart_attempts
+                                            .entry(id.clone())
+                                            .or_insert((0, now));
+                                        if now.duration_since(entry.1) > Duration::from_secs(300) {
+                                            *entry = (0, now);
+                                        }
+                                        if entry.0 < 3 {
+                                            entry.0 += 1;
+                                            let res = {
+                                                let mut mgr = st.manager.lock().await;
+                                                mgr.start(&id, &settings).await
+                                            };
+                                            match res {
+                                                Ok(()) => {
+                                                    let _ = append_activity(
+                                                        &st.paths.activity_file(),
+                                                        "service",
+                                                        "Tự khởi động lại dịch vụ",
+                                                        &format!("{} (lần {}/3)", id, entry.0),
+                                                        "ok",
+                                                        "",
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    let _ = append_activity(
+                                                        &st.paths.activity_file(),
+                                                        "service",
+                                                        "Lỗi tự khởi động lại dịch vụ",
+                                                        &id,
+                                                        "error",
+                                                        &e.to_string(),
+                                                    );
+                                                }
+                                            }
+                                        } else {
+                                            let msg = format!(
+                                                "Dịch vụ {} dừng bất thường quá 3 lần trong 5 phút, đã tạm ngưng tự khởi động lại.",
+                                                id
+                                            );
+                                            let _ = append_activity(
+                                                &st.paths.activity_file(),
+                                                "service",
+                                                "Ngưng tự khởi động lại",
+                                                &id,
+                                                "warn",
+                                                &msg,
+                                            );
+                                            let mut notice = st.startup_notice.write().unwrap();
+                                            if notice.is_empty() {
+                                                *notice = msg;
+                                            } else {
+                                                notice.push_str(" · ");
+                                                notice.push_str(&msg);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         st.track_active_processes();
                         st.emit_status(&bg_handle);
                     }
@@ -586,6 +716,7 @@ pub fn run() {
                     let registry = st.registry.read().unwrap().clone();
                     let by_id = registry.by_id_map();
                     let mut started_any = false;
+                    let mut failed_autostart: Vec<String> = Vec::new();
                     for id in autostart {
                         if matches!(id.as_str(), "mysql" | "mariadb") && id != db_server {
                             continue;
@@ -594,15 +725,43 @@ pub fn run() {
                             if svc.is_runnable_service()
                                 && is_service_installed(svc, &settings, &st.paths.root)
                             {
-                                let mut mgr = st.manager.lock().await;
-                                if mgr.start(&id, &settings).await.is_ok() {
-                                    started_any = true;
+                                let res = {
+                                    let mut mgr = st.manager.lock().await;
+                                    mgr.start(&id, &settings).await
+                                };
+                                match res {
+                                    Ok(()) => started_any = true,
+                                    Err(e) => {
+                                        let err = e.to_string();
+                                        let _ = append_activity(
+                                            &st.paths.activity_file(),
+                                            "service",
+                                            "Lỗi tự khởi động",
+                                            &id,
+                                            "error",
+                                            &err,
+                                        );
+                                        failed_autostart.push(format!("{} ({})", id, err));
+                                    }
                                 }
                             }
                         }
                     }
                     if started_any {
                         st.track_active_processes();
+                    }
+                    if !failed_autostart.is_empty() {
+                        let msg = format!(
+                            "Một số dịch vụ không tự khởi động được: {}",
+                            failed_autostart.join("; ")
+                        );
+                        let mut notice = st.startup_notice.write().unwrap();
+                        if notice.is_empty() {
+                            *notice = msg;
+                        } else {
+                            notice.push_str(" · ");
+                            notice.push_str(&msg);
+                        }
                     }
                 }
                 st.emit_status(&init_handle);

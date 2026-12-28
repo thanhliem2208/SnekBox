@@ -289,7 +289,7 @@ pub async fn export_diagnostics(app: AppHandle, st: State<'_, AppState>) -> IpcR
         "exportedAt": chrono::Utc::now().to_rfc3339(),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "version": "2.0.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "workspace": snapshot.workspace,
         "settings": settings_json,
         "system": get_system_metrics(&st.paths.root),
