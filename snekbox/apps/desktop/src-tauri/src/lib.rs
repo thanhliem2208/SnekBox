@@ -160,7 +160,7 @@ impl AppState {
                                     .and_then(|m| m.install_dir.as_deref())
                                     .map(|d| self.paths.root.join(d))
                                     .unwrap_or_else(|| self.paths.bin.join("php").join(&s.php));
-                                s.php_dir = php_dir.display().to_string().replace('\\', '/');
+                                s.php_dir = php_dir.display().to_string().replace('\\', "/");
                                 s
                             })
                             .collect();
@@ -174,7 +174,7 @@ impl AppState {
                             host: "localhost".into(),
                             docroot: self.paths.www.display().to_string(),
                             php: settings.php_runtime.clone(),
-                            php_dir: default_php_dir.display().to_string().replace('\\', '/'),
+                            php_dir: default_php_dir.display().to_string().replace('\\', "/"),
                             enabled: true,
                             ..SiteRecord::default()
                         }];
