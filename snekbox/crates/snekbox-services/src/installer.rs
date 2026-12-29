@@ -143,6 +143,7 @@ where
     }
     let partial = destination.with_extension("part");
     let client = reqwest::Client::builder()
+        .user_agent(concat!("SnekBox/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(600))
         .build()
         .map_err(|e| SnekBoxError::Other(e.to_string()))?;

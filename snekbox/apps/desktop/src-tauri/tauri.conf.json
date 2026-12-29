@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SnekBox",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "identifier": "com.snekbox.desktop",
   "build": {
     "frontendDist": "../ui"
@@ -28,9 +28,9 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico", "icons/icon.png"],
-    "resources": [
-      "../../../resources/services/*",
-      "../../../resources/templates/**/*"
-    ]
+    "resources": {
+      "../../../resources/services": "resources/services",
+      "../../../resources/templates": "resources/templates"
+    }
   }
 }

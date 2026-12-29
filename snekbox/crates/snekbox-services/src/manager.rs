@@ -144,6 +144,14 @@ pub fn is_service_installed(service: &ServiceManifest, settings: &Settings, root
         "phpRuntime": settings.php_runtime,
         "root": root.display().to_string(),
     });
+    if service.exe.is_none() && service.format.as_deref() == Some("file") {
+        if let Some(ref dir) = service.install_dir {
+            let rendered = replace_value(dir, &vars);
+            let p = PathBuf::from(&rendered);
+            let resolved = if p.is_absolute() { p } else { root.join(p) };
+            return resolved.exists();
+        }
+    }
     resolve_command(service, &vars, root)
         .map(|c| c.exe.exists())
         .unwrap_or(false)
@@ -657,4 +665,29 @@ fn run_blocking_command(cmd: &ResolvedCommand, timeout_ms: u64) -> Result<String
         )));
     }
     Ok(combined.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_file_format_tool_installation_without_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest: ServiceManifest = serde_json::from_value(json!({
+            "id": "adminer",
+            "name": "Adminer",
+            "type": "tool",
+            "format": "file",
+            "installDir": "runtime/adminer/index.php"
+        }))
+        .unwrap();
+        let settings = Settings::default();
+        assert!(!is_service_installed(&manifest, &settings, tmp.path()));
+
+        let dest = tmp.path().join("runtime/adminer/index.php");
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, b"<?php").unwrap();
+        assert!(is_service_installed(&manifest, &settings, tmp.path()));
+    }
 }

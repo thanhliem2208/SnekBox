@@ -22,7 +22,7 @@ use snekbox_storage::{
 use snekbox_terminal::TerminalHub;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -376,26 +376,45 @@ fn resolve_workspace_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn resolve_bundled_root(app: &AppHandle) -> PathBuf {
-    if let Ok(res_dir) = app.path().resource_dir() {
-        if res_dir.join("resources").join("services").exists()
-            || res_dir.join("services").exists()
-        {
-            return res_dir;
+fn has_bundled_services(root: &Path) -> bool {
+    root.join("resources").join("services").is_dir() || root.join("services").is_dir()
+}
+
+fn resolve_bundled_root_from(res_dir: Option<&Path>, exe_path: Option<&Path>) -> PathBuf {
+    if let Some(res) = res_dir {
+        if has_bundled_services(res) {
+            return res.to_path_buf();
+        }
+        let legacy = res.join("_up_").join("_up_").join("_up_");
+        if has_bundled_services(&legacy) {
+            return legacy;
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.parent().and_then(|p| p.parent()).unwrap_or(dir);
-            if candidate.join("resources").join("services").exists() {
+    if let Some(dir) = exe_path.and_then(|p| p.parent()) {
+        if has_bundled_services(dir) {
+            return dir.to_path_buf();
+        }
+        let legacy = dir.join("_up_").join("_up_").join("_up_");
+        if has_bundled_services(&legacy) {
+            return legacy;
+        }
+        let core = dir.join("core");
+        if has_bundled_services(&core) {
+            return core;
+        }
+        if let Some(candidate) = dir.parent().and_then(|p| p.parent()) {
+            if has_bundled_services(candidate) {
                 return candidate.to_path_buf();
-            }
-            if dir.join("core").join("services").exists() {
-                return dir.join("core");
             }
         }
     }
     PathBuf::from(".")
+}
+
+fn resolve_bundled_root(app: &AppHandle) -> PathBuf {
+    let res_dir = app.path().resource_dir().ok();
+    let exe_path = std::env::current_exe().ok();
+    resolve_bundled_root_from(res_dir.as_deref(), exe_path.as_deref())
 }
 
 fn hosts_file_path() -> PathBuf {
@@ -1005,4 +1024,95 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running SnekBox desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_temp_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{}-{}", prefix, uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolves_installed_resources_layout() {
+        let tmp = make_temp_dir("snekbox-installed-res");
+        let app_dir = tmp.join("app");
+        let services_dir = app_dir.join("resources").join("services");
+        let ssl_tpl = app_dir.join("resources").join("templates").join("ssl");
+        fs::create_dir_all(&services_dir).unwrap();
+        fs::create_dir_all(&ssl_tpl).unwrap();
+        fs::write(
+            services_dir.join("php84.json"),
+            r#"{"id":"php84","name":"PHP 8.4","type":"runtime","kind":"php"}"#,
+        )
+        .unwrap();
+        fs::write(ssl_tpl.join("openssl.cnf.tpl"), "[req]\n").unwrap();
+
+        let exe = app_dir.join("snekbox-desktop.exe");
+        let bundled = resolve_bundled_root_from(Some(&app_dir), Some(&exe));
+        assert_eq!(bundled, app_dir);
+
+        let ws_root = tmp.join("ws");
+        let paths = WorkspacePaths::open(ws_root, bundled).unwrap();
+        assert_eq!(paths.services_bundled, services_dir);
+        assert_eq!(paths.templates, app_dir.join("resources").join("templates"));
+
+        let reg = load_registry(&paths.services_bundled, &paths.services_custom, &paths.bin);
+        assert!(reg.errors.is_empty());
+        assert!(reg.services.iter().any(|s| s.id == "php84"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolves_legacy_up_resources_layout() {
+        let tmp = make_temp_dir("snekbox-legacy-res");
+        let app_dir = tmp.join("app");
+        let legacy_root = app_dir.join("_up_").join("_up_").join("_up_");
+        let services_dir = legacy_root.join("resources").join("services");
+        let templates_dir = legacy_root.join("resources").join("templates");
+        fs::create_dir_all(&services_dir).unwrap();
+        fs::create_dir_all(&templates_dir).unwrap();
+        fs::write(
+            services_dir.join("mariadb.json"),
+            r#"{"id":"mariadb","name":"MariaDB","type":"service"}"#,
+        )
+        .unwrap();
+        fs::write(templates_dir.join("my.ini.tpl"), "[mysqld]\n").unwrap();
+
+        let exe = app_dir.join("snekbox-desktop.exe");
+        let bundled = resolve_bundled_root_from(Some(&app_dir), Some(&exe));
+        assert_eq!(bundled, legacy_root);
+
+        let ws_root = tmp.join("ws");
+        let paths = WorkspacePaths::open(ws_root, bundled).unwrap();
+        assert_eq!(paths.services_bundled, services_dir);
+        assert_eq!(paths.templates, templates_dir);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolves_dev_target_layout() {
+        let tmp = make_temp_dir("snekbox-dev-res");
+        let repo_dir = tmp.join("repo");
+        let services_dir = repo_dir.join("resources").join("services");
+        let target_debug = repo_dir.join("target").join("debug");
+        fs::create_dir_all(&services_dir).unwrap();
+        fs::create_dir_all(&target_debug).unwrap();
+        fs::write(
+            services_dir.join("mysql.json"),
+            r#"{"id":"mysql","name":"MySQL","type":"service"}"#,
+        )
+        .unwrap();
+
+        let exe = target_debug.join("snekbox-desktop.exe");
+        let bundled = resolve_bundled_root_from(Some(&target_debug), Some(&exe));
+        assert_eq!(bundled, repo_dir);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
