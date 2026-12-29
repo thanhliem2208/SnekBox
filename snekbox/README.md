@@ -6,7 +6,7 @@ Phiên bản Rust/Tauri hiện tại của SnekBox, triển khai theo `../docs/P
 
 - **12 crate lõi trong Cargo Workspace**:
   - `snekbox-core`: DTO camelCase, `IpcResponse`, template engine, kiểm tra hợp lệ, chuẩn hóa tên site tiếng Việt, ẩn bí mật trong log.
-  - `snekbox-config`: `Settings` (giữ trường JSON lạ), kiểm tra VIP offline/online, registry manifest + tự phát hiện PHP.
+  - `snekbox-config`: `Settings` (giữ trường JSON lạ), xác thực VIP online, registry manifest + tự phát hiện PHP.
   - `snekbox-storage`: Layout v2 gồm 8 thư mục (`core`, `bin`, `config`, `data`, `www`, `backups`, `storage`, `user`), `snekbox.json`, đọc v1 chỉ đọc, khóa workspace đơn tiến trình, `JobQueue` hỗ trợ hủy/dedupe/khôi phục khi crash, SQLite (`rusqlite` bundled), kiểm kê v1 và dọn dẹp theo kế hoạch.
   - `snekbox-services`: quản lý tiến trình dịch vụ (Apache, MariaDB/MySQL, PHP, ...), guard chống init đè datadir, VirtualHost HTTP/HTTPS, đồng bộ `hosts` qua UAC, SSL OpenSSL CA/SAN, PHP extensions, `phpMyAdmin`, health check, telemetry gốc bằng `sysinfo`, cài ZIP/PHAR chống Zip Slip.
   - `snekbox-database`: quản lý DB, query an toàn/ghi, clone, export/import streaming, so sánh schema, tìm & thay domain, lịch sử thao tác.

@@ -7,7 +7,7 @@
     if (vipPill) vipPill.hidden = Boolean(vipActive);
     const badge = document.querySelector('#vip-status-badge');
     if (badge) {
-      badge.textContent = vipActive ? (vipMode === 'online' ? 'VIP Online' : 'VIP Offline') : 'Chưa kích hoạt';
+      badge.textContent = vipActive ? (vipMode === 'online' ? 'VIP Online' : 'VIP') : 'Chưa kích hoạt';
       badge.className = `status ${vipActive ? 'status--running' : 'status--stopped'}`;
     }
     const gate = document.querySelector('#deploy-vip-gate');

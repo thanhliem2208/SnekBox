@@ -1,0 +1,270 @@
+<!doctype html>
+<html class="portal-doc" lang="vi">
+<head class="portal-head">
+  <meta class="portal-meta" charset="utf-8">
+  <meta class="portal-meta" name="viewport" content="width=device-width, initial-scale=1">
+  <title class="portal-title">SnekBox v2.1 — Môi trường Dev Web Local cho Windows &amp; Cổng Key VIP</title>
+  <meta class="portal-meta" name="description" content="Tải SnekBox cho Windows: tích hợp Apache, đa phiên bản PHP (8.2–8.4), MariaDB/MySQL, Virtual Host HTTPS, tạo nhanh dự án, đa ngôn ngữ DB và Deploy FTP/SFTP. Đăng nhập GitHub để nhận Key VIP.">
+  <meta class="portal-meta" name="keywords" content="SnekBox, local dev windows, apache php mysql, virtual host https, deploy ftp sftp, phpmyadmin, nasani">
+  <meta class="portal-meta" name="robots" content="index, follow">
+  <meta class="portal-meta" property="og:type" content="website">
+  <meta class="portal-meta" property="og:locale" content="vi_VN">
+  <meta class="portal-meta" property="og:site_name" content="SnekBox">
+  <meta class="portal-meta" property="og:title" content="SnekBox v2.1 — Môi trường Dev Web Local cho Windows &amp; Cổng Key VIP">
+  <meta class="portal-meta" property="og:description" content="Đăng nhập bằng GitHub để nhận Key VIP kích hoạt tính năng Deploy FTP/SFTP trên SnekBox.">
+  <link class="portal-link" rel="stylesheet" href="style.css">
+  <link class="portal-link" rel="stylesheet" href="media.css">
+</head>
+<body class="portal-body">
+  <header class="site-header">
+    <div class="site-header__inner">
+      <a class="brand-link" href="#top">
+        <span class="brand-link__dot" aria-hidden="true"></span>
+        <span class="brand-link__name">SnekBox</span>
+        <span class="brand-link__ver" id="brand-ver">v2.1</span>
+      </a>
+      <nav class="main-nav" aria-label="Điều hướng chính">
+        <a class="main-nav__link" href="#download">Tải xuống</a>
+        <a class="main-nav__link" href="#features">Tính năng</a>
+        <a class="main-nav__link" href="#get-key">Lấy Key VIP</a>
+        <a class="main-nav__link" href="#specs">Thông số</a>
+        <a class="main-nav__link" href="#faq">FAQ</a>
+      </nav>
+      <a class="btn-primary btn-primary--sm" href="#get-key">Đăng nhập GitHub</a>
+    </div>
+  </header>
+
+  <main class="portal-main" id="top">
+    <section class="hero-section" id="download" aria-labelledby="hero-title">
+      <div class="hero-section__grid">
+        <div class="hero-copy">
+          <span class="eyebrow-tag">Windows 10 / 11 · Rust + Tauri 2 · x64</span>
+          <h1 class="hero-copy__title" id="hero-title">Môi trường dev web local gọn nhẹ, mở lên là chạy.</h1>
+          <p class="hero-copy__desc">Tích hợp sẵn Apache, đa phiên bản PHP (8.2 – 8.4), MariaDB/MySQL, Virtual Host HTTPS và công cụ Deploy FTP/SFTP trực tiếp lên host.</p>
+          <div class="hero-actions">
+            <a class="btn-primary" id="download-link" href="https://github.com/thanhliem2208/devtool/releases/latest">
+              <span class="btn-primary__text">Tải SnekBox cho Windows</span>
+              <span class="btn-primary__meta" id="download-size" hidden></span>
+            </a>
+            <a class="btn-secondary" href="#get-key">Lấy Key VIP qua GitHub</a>
+          </div>
+          <p class="hero-note" id="download-hint" hidden></p>
+        </div>
+
+        <div class="console-card" aria-label="Xem trước trạng thái hệ thống">
+          <div class="console-card__bar">
+            <span class="console-card__title">SnekBox Runtime</span>
+            <span class="console-card__pill">Online</span>
+          </div>
+          <div class="console-card__rows">
+            <div class="console-row">
+              <span class="console-row__name">Apache HTTPD</span>
+              <span class="console-row__meta">:80 · :443 SSL</span>
+              <span class="console-row__state console-row__state--ok">Running</span>
+            </div>
+            <div class="console-row">
+              <span class="console-row__name">MariaDB / MySQL</span>
+              <span class="console-row__meta">:3306 · utf8mb4</span>
+              <span class="console-row__state console-row__state--ok">Running</span>
+            </div>
+            <div class="console-row">
+              <span class="console-row__name">PHP FCGID</span>
+              <span class="console-row__meta">8.2 · 8.3 · 8.4</span>
+              <span class="console-row__state console-row__state--ok">Ready</span>
+            </div>
+            <div class="console-row">
+              <span class="console-row__name">Deploy FTP / SFTP</span>
+              <span class="console-row__meta">Online Verify · DB Sync</span>
+              <span class="console-row__state console-row__state--vip">VIP Key</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="features-section" id="features" aria-labelledby="features-title">
+      <div class="section-head">
+        <span class="eyebrow-tag">Kiến trúc &amp; Công cụ</span>
+        <h2 class="section-head__title" id="features-title">Đầy đủ công cụ cho quy trình dev PHP từ local đến host</h2>
+      </div>
+      <div class="features-grid">
+        <article class="feature-card">
+          <h3 class="feature-card__title">Đa phiên bản PHP độc lập</h3>
+          <p class="feature-card__desc">Chạy song song PHP 8.2, 8.3, 8.4 qua mod_fcgid. Mỗi website tự chọn phiên bản PHP và thư mục DocumentRoot riêng.</p>
+        </article>
+        <article class="feature-card">
+          <h3 class="feature-card__title">Virtual Host &amp; HTTPS cục bộ</h3>
+          <p class="feature-card__desc">Tự động nhận diện dự án trong www/, cấu hình tên miền ảo *.test, cấp chứng chỉ SSL tự ký và đồng bộ file hosts chỉ với 1 bấm.</p>
+        </article>
+        <article class="feature-card">
+          <h3 class="feature-card__title">Tạo nhanh dự án (Scaffold)</h3>
+          <p class="feature-card__desc">Khởi tạo dự án mới nhanh chóng, tự sinh cấu hình .env, kết nối database và nạp dữ liệu mẫu chỉ trong vài thao tác.</p>
+        </article>
+        <article class="feature-card">
+          <h3 class="feature-card__title">Quản lý Cơ sở dữ liệu</h3>
+          <p class="feature-card__desc">Tạo, nhân bản, so sánh schema, backup/restore .sql và mở nhanh phpMyAdmin ngay trên giao diện.</p>
+        </article>
+        <article class="feature-card">
+          <h3 class="feature-card__title">Đa ngôn ngữ &amp; Dọn Cache</h3>
+          <p class="feature-card__desc">Quét bảng CSDL để thêm cột ngôn ngữ hoặc nhân bản dòng, đồng bộ config/app.php và dọn nhanh cache từng site.</p>
+        </article>
+        <article class="feature-card">
+          <h3 class="feature-card__title">Deploy FTP/SFTP (VIP)</h3>
+          <p class="feature-card__desc">Đối chiếu file local với host, sao lưu trước khi ghi đè, khôi phục nhanh từng tệp và đồng bộ SQL an toàn.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="key-section" id="get-key" aria-labelledby="key-title">
+      <div class="key-card">
+        <div class="key-card__info">
+          <span class="eyebrow-tag">Xác thực GitHub</span>
+          <h2 class="key-card__title" id="key-title">Đăng nhập GitHub để lấy Key VIP</h2>
+          <p class="key-card__desc">Star repository thanhliem2208/devtool và đăng nhập GitHub để nhận 1 Key VIP xác thực trực tuyến mở khóa phân hệ Deploy FTP/SFTP. Bạn có thể tạo lại key bất cứ lúc nào (key cũ sẽ tự động bị thu hồi).</p>
+          <ul class="feature-list">
+            <li class="feature-list__item">Xác thực bằng GitHub OAuth an toàn, không cần mật khẩu riêng</li>
+            <li class="feature-list__item">Star repo thanhliem2208/devtool trước khi đăng nhập nhận key</li>
+            <li class="feature-list__item">Key gắn với tài khoản GitHub và kiểm tra trực tuyến</li>
+            <li class="feature-list__item">Hỗ trợ đổi key mới và thu hồi key cũ ngay lập tức</li>
+            <li class="feature-list__item">Duyệt host, đẩy file đổi và sao lưu trước khi ghi đè</li>
+          </ul>
+        </div>
+
+        <div class="key-card__box">
+          <p class="auth-warn" id="auth-config-warn" hidden>Chưa cấu hình URL Cloudflare Worker trong portal/config.js (apiBase).</p>
+
+          <div class="auth-guest" id="auth-guest">
+            <button class="btn-github" id="github-login-btn" type="button">
+              <svg class="btn-github__icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path class="btn-github__path" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
+              </svg>
+              <span class="btn-github__text">Đăng nhập bằng GitHub</span>
+            </button>
+            <p class="auth-guest__note">Yêu cầu đã Star repo và cấp quyền đọc hồ sơ công khai (read:user).</p>
+            <a class="auth-guest__link" href="https://github.com/thanhliem2208/devtool" target="_blank" rel="noopener noreferrer">Star repo thanhliem2208/devtool ↗</a>
+          </div>
+
+          <div class="auth-user" id="auth-user" hidden>
+            <div class="auth-user__profile">
+              <img class="auth-user__avatar" id="gh-avatar" src="" alt="Avatar GitHub">
+              <div class="auth-user__meta">
+                <strong class="auth-user__name" id="gh-name"></strong>
+                <span class="auth-user__login" id="gh-login"></span>
+              </div>
+            </div>
+            <button class="btn-secondary btn-secondary--sm" id="github-logout-btn" type="button">Đăng xuất</button>
+          </div>
+
+          <form class="key-form" id="key-form" hidden>
+            <label class="key-field" for="key-label">
+              <span class="key-field__label">Tên hoặc mã gợi nhớ (tùy chọn)</span>
+              <input class="key-field__input" id="key-label" name="label" type="text" maxlength="24" placeholder="vd: TEAM01 hoặc tên của bạn">
+            </label>
+            <button class="btn-primary btn-primary--full" id="issue-key-btn" type="submit">Lấy Key VIP ngay</button>
+          </form>
+
+          <div class="key-result" id="key-result" hidden>
+            <span class="key-result__label">Key VIP của bạn</span>
+            <div class="key-result__box">
+              <code class="key-result__code" id="issued-key-text"></code>
+              <div class="key-result__actions">
+                <button class="btn-secondary btn-secondary--sm" id="copy-key-btn" type="button">Sao chép</button>
+                <button class="btn-secondary btn-secondary--sm" id="rotate-key-btn" type="button">Đổi key mới</button>
+              </div>
+            </div>
+            <p class="key-result__meta" id="key-meta" hidden></p>
+            <p class="key-result__hint" id="copy-status">Mở SnekBox → Cài đặt → VIP &amp; Dữ liệu → dán vào ô Key VIP và bấm Áp dụng.</p>
+          </div>
+          <p class="key-error" id="key-error" hidden></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="specs-section" id="specs" aria-labelledby="specs-title">
+      <div class="section-head">
+        <span class="eyebrow-tag">Yêu cầu &amp; Thành phần</span>
+        <h2 class="section-head__title" id="specs-title">Thông số kỹ thuật bản Windows</h2>
+      </div>
+      <div class="specs-grid">
+        <div class="spec-item">
+          <span class="spec-item__label">Hệ điều hành</span>
+          <span class="spec-item__value">Windows 10 / Windows 11 (64-bit)</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-item__label">Web Server &amp; PHP</span>
+          <span class="spec-item__value">Apache 2.4 · mod_fcgid · PHP 8.2 / 8.3 / 8.4</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-item__label">Cơ sở dữ liệu</span>
+          <span class="spec-item__value">MariaDB / MySQL 8.4 · phpMyAdmin</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-item__label">Công cụ đi kèm</span>
+          <span class="spec-item__value">Mailpit · Composer · Node.js · Git · Terminal</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-item__label">Thư viện nền bắt buộc</span>
+          <span class="spec-item__value">Microsoft Visual C++ Redistributable x64 &amp; WebView2</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-item__label">Xác thực VIP</span>
+          <span class="spec-item__value">GitHub OAuth · Cloudflare Workers Online Verify</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="guide-section" id="guide" aria-labelledby="guide-title">
+      <div class="section-head">
+        <h2 class="section-head__title" id="guide-title">Bắt đầu trong 3 bước</h2>
+      </div>
+      <div class="steps-grid">
+        <article class="step-card">
+          <span class="step-card__num">01</span>
+          <h3 class="step-card__title">Tải bộ cài Windows</h3>
+          <p class="step-card__desc">Tải file cài đặt `_x64-setup.exe` mới nhất từ GitHub Releases và chạy trên Windows 10/11.</p>
+        </article>
+        <article class="step-card">
+          <span class="step-card__num">02</span>
+          <h3 class="step-card__title">Cài dịch vụ cần thiết</h3>
+          <p class="step-card__desc">Mở tab Dịch vụ để cài Apache, PHP, MariaDB hoặc MySQL và khởi chạy ngay trong ứng dụng.</p>
+        </article>
+        <article class="step-card">
+          <span class="step-card__num">03</span>
+          <h3 class="step-card__title">Đăng nhập GitHub &amp; nhập Key</h3>
+          <p class="step-card__desc">Lấy Key VIP ở phía trên, dán vào mục Cài đặt → VIP &amp; Dữ liệu trong SnekBox để mở khóa Deploy FTP/SFTP.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="faq-section" id="faq" aria-labelledby="faq-title">
+      <div class="section-head">
+        <h2 class="section-head__title" id="faq-title">Câu hỏi thường gặp</h2>
+      </div>
+      <div class="faq-list">
+        <details class="faq-item">
+          <summary class="faq-item__q">Không nhập Key VIP thì có bị khóa tính năng local không?</summary>
+          <p class="faq-item__a">Không. Toàn bộ tính năng dev local vẫn hoạt động đầy đủ; Key VIP chỉ mở khóa phân hệ Deploy FTP/SFTP.</p>
+        </details>
+        <details class="faq-item">
+          <summary class="faq-item__q">Mỗi tài khoản GitHub lấy được bao nhiêu Key VIP?</summary>
+          <p class="faq-item__a">Mỗi tài khoản GitHub có 1 Key VIP đang hoạt động. Khi bạn bấm Đổi key mới, key cũ sẽ tự động bị thu hồi ngay lập tức.</p>
+        </details>
+        <details class="faq-item">
+          <summary class="faq-item__q">Vì sao phải xác thực Key VIP trực tuyến?</summary>
+          <p class="faq-item__a">Ứng dụng không còn chứa secret tạo key offline để đảm bảo bảo mật mã nguồn công khai và hỗ trợ thu hồi key khi cần.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer__inner">
+      <span class="site-footer__brand">SnekBox Local Dev Suite</span>
+      <span class="site-footer__meta" id="footer-ver">Windows Release · v2.1</span>
+    </div>
+  </footer>
+
+  <script class="portal-script" src="config.js"></script>
+  <script class="portal-script" src="app.js"></script>
+</body>
+</html>

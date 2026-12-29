@@ -1,7 +1,6 @@
 use crate::AppState;
 use snekbox_config::{
-    is_valid_offline_vip_key, load_registry, save_settings, verify_online_vip_key, Settings,
-    VIP_ONLINE_VERIFY_URL,
+    load_registry, save_settings, verify_online_vip_key, Settings, VIP_ONLINE_VERIFY_URL,
 };
 use snekbox_core::{AppStateSnapshot, HealthReport, IpcResponse};
 use snekbox_services::{is_service_installed, prepare_certificates, write_vhosts};
@@ -140,7 +139,7 @@ pub async fn set_settings(
         if vip_changed {
             let trimmed = next.vip_key.trim();
             let cache_file = st.paths.vip_cache_file();
-            if trimmed.is_empty() || is_valid_offline_vip_key(trimmed) {
+            if trimmed.is_empty() {
                 *st.vip_cache.write().unwrap() = None;
                 let _ = fs::remove_file(&cache_file);
             } else {

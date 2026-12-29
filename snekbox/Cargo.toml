@@ -32,7 +32,6 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 regex = "1"
 sha2 = "0.10"
-hmac = "0.12"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
 sysinfo = "0.33"

@@ -1,5 +1,4 @@
 use chrono::DateTime;
-use hmac::{Hmac, Mac};
 use snekbox_core::{valid_domain_label, SnekBoxError, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -11,11 +10,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-type HmacSha256 = Hmac<Sha256>;
-
-pub const VIP_OFFLINE_SECRET: &str = "aura-snekbox-vip-2026-9f4c8e2a1b7d";
-const LEGACY_VIP_OFFLINE_SECRET: &str = "aura-mystack-vip-2026-9f4c8e2a1b7d";
-pub const VIP_ONLINE_VERIFY_URL: &str = "https://auracode.io.vn/api/verify.php";
+pub const VIP_ONLINE_VERIFY_URL: &str = "https://snekbox-key-worker.snekbox.workers.dev/api/verify";
 
 const VALID_THEMES: &[&str] = &["dark", "light", "system"];
 const VALID_EDITORS: &[&str] = &[
@@ -310,58 +305,6 @@ fn hash_vip_key(key: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn compute_vip_sig(clean_id: &str) -> String {
-    compute_vip_sig_with_secret(clean_id, VIP_OFFLINE_SECRET)
-}
-
-fn compute_vip_sig_with_secret(clean_id: &str, secret: &str) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .expect("HMAC accepts any key size");
-    mac.update(clean_id.as_bytes());
-    let digest = hex::encode(mac.finalize().into_bytes());
-    digest[..12].to_ascii_uppercase()
-}
-
-pub fn generate_offline_vip_key(id: &str) -> Result<String> {
-    let clean: String = id
-        .trim()
-        .to_ascii_uppercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if !(2..=16).contains(&clean.len()) {
-        return Err(SnekBoxError::Validation(
-            "ID key nội bộ phải từ 2 đến 16 ký tự chữ/số (A-Z, 0-9).".into(),
-        ));
-    }
-    Ok(format!("SNEKBOX-{}-{}", clean, compute_vip_sig(&clean)))
-}
-
-pub fn is_valid_offline_vip_key(key: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^(?:SNEKBOX|MYSTACK)-([A-Z0-9]{2,16})-([A-F0-9]{12})$").unwrap());
-    let trimmed = key.trim().to_ascii_uppercase();
-    let Some(caps) = re.captures(&trimmed) else {
-        return false;
-    };
-    let secret = if trimmed.starts_with("MYSTACK-") {
-        LEGACY_VIP_OFFLINE_SECRET
-    } else {
-        VIP_OFFLINE_SECRET
-    };
-    let expected = compute_vip_sig_with_secret(&caps[1], secret);
-    let actual = caps[2].as_bytes();
-    let exp_bytes = expected.as_bytes();
-    if actual.len() != exp_bytes.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (a, b) in actual.iter().zip(exp_bytes.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
 pub fn load_vip_cache(file: &Path) -> Option<VipCache> {
     if !file.exists() {
         return None;
@@ -479,13 +422,6 @@ pub fn get_vip_status(settings: &Settings, vip_cache: Option<&VipCache>) -> VipS
             expires_at: None,
         };
     }
-    if is_valid_offline_vip_key(key) {
-        return VipStatus {
-            active: true,
-            mode: "offline".to_string(),
-            expires_at: None,
-        };
-    }
     if let Some(cache) = vip_cache {
         if is_online_cache_valid(key, cache) {
             return VipStatus {
@@ -536,20 +472,6 @@ mod tests {
     }
 
     #[test]
-    fn accepts_legacy_vip_keys_without_rewriting_the_license() {
-        let signature = compute_vip_sig_with_secret("TEAM01", LEGACY_VIP_OFFLINE_SECRET);
-        let key = format!("MYSTACK-TEAM01-{}", signature);
-        let mut settings = Settings::default();
-        settings.vip_key = key.clone();
-        assert!(is_valid_offline_vip_key(&key));
-        assert!(has_vip_access(&settings, None));
-        assert_eq!(settings.vip_key, key);
-        assert!(!is_valid_offline_vip_key(&format!("SNEKBOX-TEAM01-{}", signature)));
-        assert!(!is_valid_offline_vip_key("MYSTACK-TEAM01-000000000000"));
-        assert!(!is_valid_offline_vip_key(&generate_offline_vip_key("TEAM01").unwrap().replace("SNEKBOX-", "MYSTACK-")));
-    }
-
-    #[test]
     fn preserves_legacy_online_cache_expiration_and_key_binding() {
         let key = "MYSTACK-TEAM01-123456789ABC";
         let mut cache = VipCache {
@@ -570,13 +492,22 @@ mod tests {
     }
 
     #[test]
-    fn verifies_offline_vip_key() {
-        let key = generate_offline_vip_key("TEAM01").unwrap();
-        assert!(is_valid_offline_vip_key(&key));
-        assert!(!is_valid_offline_vip_key("SNEKBOX-TEAM01-000000000000"));
+    fn requires_online_cache_for_vip_access() {
+        let key = "SNEKBOX-TEAM01-123456789ABC";
         let mut s = Settings::default();
-        s.vip_key = key;
-        assert!(has_vip_access(&s, None));
-        assert_eq!(get_vip_status(&s, None).mode, "offline");
+        s.vip_key = key.to_string();
+        assert!(!has_vip_access(&s, None));
+        assert_eq!(get_vip_status(&s, None).mode, "invalid");
+
+        let cache = VipCache {
+            valid: true,
+            mode: "online".into(),
+            key_hash: hash_vip_key(key),
+            plan: "vip".into(),
+            expires_at: Some("2999-01-01T00:00:00Z".into()),
+            checked_at: "2026-01-01T00:00:00Z".into(),
+        };
+        assert!(has_vip_access(&s, Some(&cache)));
+        assert_eq!(get_vip_status(&s, Some(&cache)).mode, "online");
     }
 }

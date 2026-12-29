@@ -1,59 +1,318 @@
+const config = window.PORTAL_CONFIG || {};
+const apiBase = String(config.apiBase || '').trim().replace(/\/+$/g, '');
+const repo = String(config.repo || 'thanhliem2208/devtool').trim();
+const releasesUrl = String(config.releasesUrl || `https://github.com/${repo}/releases/latest`).trim();
+const TOKEN_STORAGE_KEY = 'snekbox_portal_token';
+
+const brandVer = document.querySelector('#brand-ver');
+const footerVer = document.querySelector('#footer-ver');
+const downloadLink = document.querySelector('#download-link');
+const downloadSize = document.querySelector('#download-size');
+const downloadHint = document.querySelector('#download-hint');
+
+const configWarn = document.querySelector('#auth-config-warn');
+const authGuest = document.querySelector('#auth-guest');
+const githubLoginBtn = document.querySelector('#github-login-btn');
+const authUser = document.querySelector('#auth-user');
+const ghAvatar = document.querySelector('#gh-avatar');
+const ghName = document.querySelector('#gh-name');
+const ghLogin = document.querySelector('#gh-login');
+const githubLogoutBtn = document.querySelector('#github-logout-btn');
+
 const keyForm = document.querySelector('#key-form');
 const keyInput = document.querySelector('#key-label');
 const issueBtn = document.querySelector('#issue-key-btn');
 const keyResult = document.querySelector('#key-result');
 const keyText = document.querySelector('#issued-key-text');
+const keyMeta = document.querySelector('#key-meta');
 const copyBtn = document.querySelector('#copy-key-btn');
+const rotateBtn = document.querySelector('#rotate-key-btn');
 const copyStatus = document.querySelector('#copy-status');
 const keyError = document.querySelector('#key-error');
-const missingBuildBtn = document.querySelector('#missing-build-btn');
-const downloadHint = document.querySelector('#download-hint');
 
-if (missingBuildBtn && downloadHint) {
-  missingBuildBtn.addEventListener('click', () => {
-    downloadHint.hidden = false;
-  });
+const AUTH_ERROR_MESSAGES = {
+  invalid_state: 'Phiên xác thực OAuth không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.',
+  server_config: 'Máy chủ chưa cấu hình đầy đủ GitHub OAuth.',
+  oauth_failed: 'Đăng nhập GitHub thất bại. Vui lòng thử lại.',
+  github_user_failed: 'Không đọc được thông tin tài khoản GitHub.',
+  star_required: 'Vui lòng Star repository trên GitHub trước khi lấy Key VIP.'
+};
+
+function getToken() {
+  try {
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
-keyForm?.addEventListener('submit', async event => {
-  event.preventDefault();
-  keyError.hidden = true;
-  issueBtn.disabled = true;
-  issueBtn.textContent = 'Đang tạo key…';
+function setToken(token) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return;
+  }
+}
+
+function showError(message) {
+  if (!keyError) return;
+  if (!message) {
+    keyError.textContent = '';
+    keyError.hidden = true;
+    return;
+  }
+  keyError.textContent = message;
+  keyError.hidden = false;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('vi-VN');
+}
+
+function renderKeyRecord(record) {
+  if (!keyResult || !keyText) return;
+  if (!record || !record.key) {
+    keyResult.hidden = true;
+    keyText.textContent = '';
+    if (keyMeta) {
+      keyMeta.textContent = '';
+      keyMeta.hidden = true;
+    }
+    return;
+  }
+  keyText.textContent = record.key;
+  keyResult.hidden = false;
+  if (keyMeta) {
+    const created = formatDateTime(record.createdAt);
+    const owner = record.githubLogin ? `@${record.githubLogin}` : '';
+    const parts = [];
+    if (owner) parts.push(`Gắn với ${owner}`);
+    if (created) parts.push(`Cấp lúc ${created}`);
+    keyMeta.textContent = parts.join(' · ');
+    keyMeta.hidden = parts.length === 0;
+  }
+  if (copyStatus) {
+    copyStatus.textContent = 'Mở SnekBox → Cài đặt → VIP & Dữ liệu → dán vào ô Key VIP và bấm Áp dụng.';
+  }
+}
+
+function setGuestState() {
+  if (authGuest) authGuest.hidden = false;
+  if (authUser) authUser.hidden = true;
+  if (keyForm) keyForm.hidden = true;
+  renderKeyRecord(null);
+}
+
+function setSignedInState(user, keyRecord) {
+  if (authGuest) authGuest.hidden = true;
+  if (authUser) authUser.hidden = false;
+  if (ghName) ghName.textContent = user?.name || user?.login || '';
+  if (ghLogin) ghLogin.textContent = user?.login ? `@${user.login}` : '';
+  if (ghAvatar) {
+    if (user?.avatarUrl) {
+      ghAvatar.src = user.avatarUrl;
+      ghAvatar.hidden = false;
+    } else {
+      ghAvatar.removeAttribute('src');
+      ghAvatar.hidden = true;
+    }
+  }
+  if (keyForm) keyForm.hidden = Boolean(keyRecord && keyRecord.key);
+  renderKeyRecord(keyRecord);
+}
+
+async function apiRequest(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  const token = getToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${apiBase}${path}`, {
+    ...options,
+    headers
+  });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
+async function loadLatestRelease() {
+  if (downloadLink) {
+    downloadLink.href = releasesUrl;
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json' }
+    });
+    if (!res.ok) return;
+    const release = await res.json();
+    if (release.tag_name) {
+      if (brandVer) brandVer.textContent = release.tag_name;
+      if (footerVer) footerVer.textContent = `Windows Release · ${release.tag_name}`;
+    }
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const installer = assets.find(asset => /_x64-setup\.exe$/i.test(asset.name || ''));
+    if (installer && installer.browser_download_url && downloadLink) {
+      downloadLink.href = installer.browser_download_url;
+      if (downloadSize && typeof installer.size === 'number' && installer.size > 0) {
+        downloadSize.textContent = `${(installer.size / 1048576).toFixed(1)} MB`;
+        downloadSize.hidden = false;
+      }
+      if (downloadHint) {
+        downloadHint.hidden = true;
+      }
+    } else if (downloadHint) {
+      downloadHint.textContent = 'Mở trang GitHub Releases để chọn bộ cài phù hợp.';
+      downloadHint.hidden = false;
+    }
+  } catch {
+    return;
+  }
+}
+
+async function requestKey({ label = '', rotate = false } = {}) {
+  showError('');
+  if (issueBtn) {
+    issueBtn.disabled = true;
+    issueBtn.textContent = rotate ? 'Đang đổi key…' : 'Đang tạo key…';
+  }
+  if (rotateBtn) rotateBtn.disabled = true;
 
   try {
-    const res = await fetch('api/issue-key.php', {
+    const { res, data } = await apiRequest('/api/issue-key', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: keyInput.value.trim() })
+      body: JSON.stringify({ label, rotate })
     });
-    const data = await res.json();
+    if (res.status === 401) {
+      setToken('');
+      setGuestState();
+      throw new Error(data.error || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+    }
     if (!res.ok || !data.ok || !data.key) {
       throw new Error(data.error || 'Không thể tạo Key VIP lúc này.');
     }
-    keyText.textContent = data.key;
-    keyResult.hidden = false;
-    copyStatus.textContent = 'Mở SnekBox → Cài đặt → dán vào ô Key VIP và bấm Lưu cài đặt.';
+    if (keyForm) keyForm.hidden = true;
+    renderKeyRecord(data.record || { key: data.key });
+    if (copyStatus) {
+      copyStatus.textContent = rotate
+        ? 'Đã tạo key mới và thu hồi key cũ. Hãy dán key mới vào SnekBox.'
+        : data.reused
+          ? 'Đã nạp lại Key VIP đang hoạt động của tài khoản bạn.'
+          : 'Mở SnekBox → Cài đặt → VIP & Dữ liệu → dán vào ô Key VIP và bấm Áp dụng.';
+    }
   } catch (err) {
-    keyError.textContent = err.message;
-    keyError.hidden = false;
+    showError(err.message);
   } finally {
-    issueBtn.disabled = false;
-    issueBtn.textContent = 'Tạo Key VIP ngay';
+    if (issueBtn) {
+      issueBtn.disabled = false;
+      issueBtn.textContent = 'Lấy Key VIP ngay';
+    }
+    if (rotateBtn) rotateBtn.disabled = false;
   }
+}
+
+async function bootstrapAuth() {
+  if (!apiBase) {
+    if (configWarn) configWarn.hidden = false;
+    if (githubLoginBtn) githubLoginBtn.disabled = true;
+    setGuestState();
+    return;
+  }
+  if (configWarn) configWarn.hidden = true;
+
+  const rawHash = window.location.hash.replace(/^#/, '');
+  const hashParams = new URLSearchParams(rawHash);
+  const authError = hashParams.get('auth_error');
+  const code = hashParams.get('code');
+
+  if (authError || code) {
+    const cleanUrl = `${window.location.pathname}${window.location.search}#get-key`;
+    window.history.replaceState(null, '', cleanUrl);
+  }
+
+  if (authError) {
+    setGuestState();
+    showError(AUTH_ERROR_MESSAGES[authError] || 'Đăng nhập GitHub không thành công.');
+    return;
+  }
+
+  if (code) {
+    try {
+      const { res, data } = await apiRequest('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code })
+      });
+      if (!res.ok || !data.ok || !data.token) {
+        throw new Error(data.error || 'Không thể hoàn tất đăng nhập GitHub.');
+      }
+      setToken(data.token);
+    } catch (err) {
+      setGuestState();
+      showError(err.message);
+      return;
+    }
+  }
+
+  if (!getToken()) {
+    setGuestState();
+    return;
+  }
+
+  try {
+    const { res, data } = await apiRequest('/api/me');
+    if (!res.ok || !data.ok || !data.user) {
+      setToken('');
+      setGuestState();
+      return;
+    }
+    setSignedInState(data.user, data.keyRecord || null);
+  } catch {
+    setGuestState();
+    showError('Không kết nối được máy chủ xác thực Key VIP.');
+  }
+}
+
+githubLoginBtn?.addEventListener('click', () => {
+  if (!apiBase) return;
+  window.location.href = `${apiBase}/api/auth/github`;
+});
+
+githubLogoutBtn?.addEventListener('click', () => {
+  setToken('');
+  showError('');
+  setGuestState();
+});
+
+keyForm?.addEventListener('submit', event => {
+  event.preventDefault();
+  requestKey({ label: keyInput ? keyInput.value.trim() : '', rotate: false });
+});
+
+rotateBtn?.addEventListener('click', () => {
+  const confirmed = window.confirm('Đổi key mới sẽ thu hồi Key VIP hiện tại. Bạn có chắc muốn tiếp tục?');
+  if (!confirmed) return;
+  requestKey({ label: keyInput ? keyInput.value.trim() : '', rotate: true });
 });
 
 copyBtn?.addEventListener('click', async () => {
-  const val = keyText.textContent.trim();
+  const val = keyText ? keyText.textContent.trim() : '';
   if (!val) return;
   try {
     await navigator.clipboard.writeText(val);
     copyBtn.textContent = 'Đã chép';
-    copyStatus.textContent = 'Đã sao chép Key VIP vào clipboard.';
+    if (copyStatus) copyStatus.textContent = 'Đã sao chép Key VIP vào clipboard.';
     setTimeout(() => {
       copyBtn.textContent = 'Sao chép';
     }, 1800);
   } catch {
-    copyStatus.textContent = 'Hãy bôi đen và copy Key VIP ở trên.';
+    if (copyStatus) copyStatus.textContent = 'Hãy bôi đen và copy Key VIP ở trên.';
   }
 });
+
+loadLatestRelease();
+bootstrapAuth();

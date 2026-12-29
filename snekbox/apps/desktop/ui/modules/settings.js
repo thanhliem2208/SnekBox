@@ -158,6 +158,9 @@
     document.querySelector('#health-warning')?.addEventListener('click', () => switchSubTab('health'));
     document.querySelector('#default-editor')?.addEventListener('change', syncConditionalFields);
     document.querySelector('#database-server')?.addEventListener('change', syncConditionalFields);
+    document.querySelector('#vip-get-key-btn')?.addEventListener('click', () => {
+      snekbox.request(() => window.api.openUrl('https://thanhliem2208.github.io/devtool/#get-key'));
+    });
     document.querySelector('#vip-key-toggle')?.addEventListener('click', () => {
       const input = document.querySelector('#vip-key');
       const btn = document.querySelector('#vip-key-toggle');
