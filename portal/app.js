@@ -18,6 +18,7 @@ const ghAvatar = document.querySelector('#gh-avatar');
 const ghName = document.querySelector('#gh-name');
 const ghLogin = document.querySelector('#gh-login');
 const githubLogoutBtn = document.querySelector('#github-logout-btn');
+const portalAdminLink = document.querySelector('#portal-admin-link');
 
 const keyForm = document.querySelector('#key-form');
 const keyInput = document.querySelector('#key-label');
@@ -103,13 +104,15 @@ function renderKeyRecord(record) {
 function setGuestState() {
   if (authGuest) authGuest.hidden = false;
   if (authUser) authUser.hidden = true;
+  if (portalAdminLink) portalAdminLink.hidden = true;
   if (keyForm) keyForm.hidden = true;
   renderKeyRecord(null);
 }
 
-function setSignedInState(user, keyRecord) {
+function setSignedInState(user, keyRecord, isAdmin = false) {
   if (authGuest) authGuest.hidden = true;
   if (authUser) authUser.hidden = false;
+  if (portalAdminLink) portalAdminLink.hidden = !isAdmin;
   if (ghName) ghName.textContent = user?.name || user?.login || '';
   if (ghLogin) ghLogin.textContent = user?.login ? `@${user.login}` : '';
   if (ghAvatar) {
@@ -270,7 +273,10 @@ async function bootstrapAuth() {
       setGuestState();
       return;
     }
-    setSignedInState(data.user, data.keyRecord || null);
+    setSignedInState(data.user, data.keyRecord || null, Boolean(data.isAdmin));
+    if (data.unstarred) {
+      showError('Key VIP trước đó đã hết hạn vì tài khoản đã bỏ Star repository. Hãy Star lại và bấm Lấy Key VIP ngay.');
+    }
   } catch {
     setGuestState();
     showError('Không kết nối được máy chủ xác thực Key VIP.');

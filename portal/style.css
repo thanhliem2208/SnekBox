@@ -570,6 +570,354 @@
   color: var(--text-muted);
 }
 
+.auth-user__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.admin-header-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-header-user[hidden],
+.admin-gate[hidden],
+.admin-workspace[hidden],
+.admin-notice[hidden],
+.admin-create-form[hidden],
+.admin-empty[hidden],
+.admin-header-user__avatar[hidden] {
+  display: none;
+}
+
+.admin-header-user__avatar {
+  max-width: 30px;
+}
+
+.admin-header-user__name {
+  font-family: var(--font-mono);
+  font-size: clamp(12px, 0.9vw, 13px);
+  color: var(--text-muted);
+}
+
+.admin-main {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 40px 24px 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.admin-gate {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+}
+
+.admin-gate__card {
+  max-width: 480px;
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-gate__title {
+  margin: 0;
+  font-size: clamp(22px, 2.2vw, 28px);
+  letter-spacing: -0.02em;
+}
+
+.admin-gate__desc {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: clamp(13px, 1vw, 15px);
+}
+
+.admin-gate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.admin-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.admin-bar__title {
+  margin: 0;
+  font-size: clamp(22px, 2.2vw, 28px);
+  letter-spacing: -0.02em;
+}
+
+.admin-bar__sub {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: clamp(12px, 0.95vw, 14px);
+}
+
+.admin-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-notice {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: clamp(12px, 0.95vw, 14px);
+}
+
+.admin-notice--ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+  color: var(--ok);
+}
+
+.admin-notice--warn {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--warn);
+}
+
+.admin-notice--error {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: var(--danger);
+}
+
+.admin-stats {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 14px;
+}
+
+.admin-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-stat__label {
+  font-size: clamp(12px, 0.9vw, 13px);
+  color: var(--text-muted);
+}
+
+.admin-stat__value {
+  font-family: var(--font-mono);
+  font-size: clamp(22px, 2vw, 28px);
+  color: var(--text);
+}
+
+.admin-stat__value--ok {
+  color: var(--ok);
+}
+
+.admin-stat__value--warn {
+  color: var(--warn);
+}
+
+.admin-stat__value--danger {
+  color: var(--danger);
+}
+
+.admin-stat__value--accent {
+  color: var(--accent);
+}
+
+.admin-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-create-form__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+
+.admin-create-form__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-create-form__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.admin-check__label {
+  font-size: clamp(12px, 0.95vw, 13px);
+  color: var(--text-muted);
+}
+
+.admin-filters {
+  display: grid;
+  grid-template-columns: 1fr minmax(180px, 240px);
+  gap: 12px;
+}
+
+.admin-table-wrap {
+  overflow-x: auto;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: clamp(12px, 0.92vw, 13px);
+}
+
+.admin-table__th,
+.admin-table__td {
+  text-align: left;
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.admin-table__th {
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-cell__title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.admin-cell__meta {
+  font-size: clamp(11px, 0.85vw, 12px);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.admin-cell__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-key-code {
+  font-family: var(--font-mono);
+  font-size: clamp(12px, 0.9vw, 13px);
+  color: var(--text);
+  word-break: break-all;
+}
+
+.admin-chip {
+  font-family: var(--font-mono);
+  font-size: clamp(10px, 0.78vw, 11px);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.admin-chip--ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--ok);
+}
+
+.admin-chip--warn {
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--warn);
+}
+
+.admin-badge {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 0.82vw, 12px);
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.admin-badge--ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--ok);
+}
+
+.admin-badge--warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--warn);
+}
+
+.admin-badge--danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--danger);
+}
+
+.admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-btn--danger {
+  color: var(--danger);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.admin-btn--ok {
+  color: var(--ok);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.admin-empty {
+  margin: 0;
+  padding: 20px 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: clamp(13px, 0.95vw, 14px);
+}
+
 .section-head__title {
   margin: 0 0 24px;
   font-size: clamp(20px, 2vw, 26px);

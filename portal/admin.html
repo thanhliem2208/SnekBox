@@ -1,0 +1,158 @@
+<!doctype html>
+<html class="portal-doc" lang="vi">
+<head class="portal-head">
+  <meta class="portal-meta" charset="utf-8">
+  <meta class="portal-meta" name="viewport" content="width=device-width, initial-scale=1">
+  <title class="portal-title">SnekBox Admin — Quản lý Key VIP</title>
+  <meta class="portal-meta" name="robots" content="noindex, nofollow">
+  <link class="portal-link" rel="stylesheet" href="style.css">
+  <link class="portal-link" rel="stylesheet" href="media.css">
+</head>
+<body class="portal-body">
+  <header class="site-header">
+    <div class="site-header__inner">
+      <a class="brand-link" href="index.html">
+        <span class="brand-link__dot" aria-hidden="true"></span>
+        <span class="brand-link__name">SnekBox</span>
+        <span class="brand-link__ver">Admin</span>
+      </a>
+      <nav class="main-nav" aria-label="Điều hướng quản trị">
+        <a class="main-nav__link" href="index.html">Trang Portal</a>
+        <a class="main-nav__link" href="https://github.com/thanhliem2208/devtool" target="_blank" rel="noopener noreferrer">Repository</a>
+      </nav>
+      <div class="admin-header-user" id="admin-header-user" hidden>
+        <img class="auth-user__avatar admin-header-user__avatar" id="admin-avatar" src="" alt="Admin avatar">
+        <span class="admin-header-user__name" id="admin-login-label"></span>
+        <button class="btn-secondary btn-secondary--sm" id="admin-logout-btn" type="button">Đăng xuất</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="admin-main" id="top">
+    <section class="admin-gate" id="admin-guest">
+      <div class="admin-gate__card">
+        <span class="eyebrow-tag">Khu vực quản trị</span>
+        <h1 class="admin-gate__title">Quản lý Key VIP SnekBox</h1>
+        <p class="admin-gate__desc">Đăng nhập bằng tài khoản GitHub quản trị để xem danh sách key, tạo key thủ công, thu hồi, đặt hạn dùng và quét trạng thái Star repo.</p>
+        <button class="btn-github" id="admin-login-btn" type="button">
+          <svg class="btn-github__icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path class="btn-github__path" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
+          </svg>
+          <span class="btn-github__text">Đăng nhập GitHub (Admin)</span>
+        </button>
+        <p class="key-error" id="admin-gate-error" hidden></p>
+      </div>
+    </section>
+
+    <section class="admin-gate" id="admin-forbidden" hidden>
+      <div class="admin-gate__card">
+        <span class="eyebrow-tag">Không có quyền</span>
+        <h1 class="admin-gate__title">Tài khoản không phải Admin</h1>
+        <p class="admin-gate__desc" id="admin-forbidden-desc">Tài khoản GitHub hiện tại không nằm trong danh sách quản trị viên.</p>
+        <div class="admin-gate__actions">
+          <a class="btn-secondary" href="index.html">Về trang Portal</a>
+          <button class="btn-primary" id="admin-forbidden-logout" type="button">Đổi tài khoản</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="admin-workspace" id="admin-app" hidden>
+      <div class="admin-bar">
+        <div class="admin-bar__copy">
+          <h1 class="admin-bar__title">Danh sách Key VIP</h1>
+          <p class="admin-bar__sub">Tự động quét Star repo mỗi 15 phút qua Cloudflare Cron Trigger.</p>
+        </div>
+        <div class="admin-bar__actions">
+          <button class="btn-secondary btn-secondary--sm" id="admin-sync-btn" type="button">Quét Star ngay</button>
+          <button class="btn-primary btn-primary--sm" id="admin-create-toggle" type="button">+ Tạo key thủ công</button>
+          <button class="btn-secondary btn-secondary--sm" id="admin-refresh-btn" type="button">Tải lại</button>
+        </div>
+      </div>
+
+      <p class="admin-notice" id="admin-notice" hidden></p>
+
+      <div class="admin-stats">
+        <article class="admin-stat">
+          <span class="admin-stat__label">Tổng key</span>
+          <strong class="admin-stat__value" id="stat-total">0</strong>
+        </article>
+        <article class="admin-stat">
+          <span class="admin-stat__label">Đang hoạt động</span>
+          <strong class="admin-stat__value admin-stat__value--ok" id="stat-active">0</strong>
+        </article>
+        <article class="admin-stat">
+          <span class="admin-stat__label">Bỏ Star / Hết hạn</span>
+          <strong class="admin-stat__value admin-stat__value--warn" id="stat-unstarred">0</strong>
+        </article>
+        <article class="admin-stat">
+          <span class="admin-stat__label">Đã thu hồi</span>
+          <strong class="admin-stat__value admin-stat__value--danger" id="stat-revoked">0</strong>
+        </article>
+        <article class="admin-stat">
+          <span class="admin-stat__label">Star repo hiện tại</span>
+          <strong class="admin-stat__value admin-stat__value--accent" id="stat-stars">—</strong>
+        </article>
+      </div>
+
+      <form class="admin-panel admin-create-form" id="admin-create-form" hidden>
+        <div class="admin-create-form__grid">
+          <label class="key-field" for="create-label">
+            <span class="key-field__label">Nhãn / Tên khách hàng</span>
+            <input class="key-field__input" id="create-label" type="text" maxlength="24" placeholder="vd: CLIENT01">
+          </label>
+          <label class="key-field" for="create-login">
+            <span class="key-field__label">GitHub username (tùy chọn)</span>
+            <input class="key-field__input" id="create-login" type="text" maxlength="39" placeholder="vd: octocat">
+          </label>
+          <label class="key-field" for="create-expires">
+            <span class="key-field__label">Hạn dùng (bỏ trống = vĩnh viễn)</span>
+            <input class="key-field__input" id="create-expires" type="datetime-local">
+          </label>
+        </div>
+        <div class="admin-create-form__foot">
+          <label class="admin-check" for="create-skip-star">
+            <input class="admin-check__input" id="create-skip-star" type="checkbox" checked>
+            <span class="admin-check__label">Bỏ qua kiểm tra Star repo cho key thủ công này</span>
+          </label>
+          <div class="admin-create-form__actions">
+            <button class="btn-secondary btn-secondary--sm" id="create-cancel-btn" type="button">Hủy</button>
+            <button class="btn-primary btn-primary--sm" id="create-submit-btn" type="submit">Tạo Key VIP</button>
+          </div>
+        </div>
+      </form>
+
+      <div class="admin-panel">
+        <div class="admin-filters">
+          <input class="key-field__input admin-filters__search" id="admin-search" type="search" placeholder="Tìm theo key, GitHub username, nhãn…">
+          <select class="key-field__input admin-filters__select" id="admin-filter" aria-label="Lọc trạng thái key">
+            <option class="admin-filters__option" value="all">Tất cả trạng thái</option>
+            <option class="admin-filters__option" value="active">Đang hoạt động</option>
+            <option class="admin-filters__option" value="unstarred">Bỏ Star (hết hạn)</option>
+            <option class="admin-filters__option" value="expired">Hết hạn ngày</option>
+            <option class="admin-filters__option" value="revoked">Đã thu hồi</option>
+          </select>
+        </div>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead class="admin-table__head">
+              <tr class="admin-table__row">
+                <th class="admin-table__th" scope="col">Key VIP</th>
+                <th class="admin-table__th" scope="col">Tài khoản / Nguồn</th>
+                <th class="admin-table__th" scope="col">Trạng thái</th>
+                <th class="admin-table__th" scope="col">Thời gian</th>
+                <th class="admin-table__th" scope="col">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="admin-table__body" id="admin-table-body"></tbody>
+          </table>
+        </div>
+        <p class="admin-empty" id="admin-empty" hidden>Không có key phù hợp.</p>
+      </div>
+    </section>
+  </main>
+
+  <script class="portal-script" src="config.js"></script>
+  <script class="portal-script" src="admin.js"></script>
+</body>
+</html>

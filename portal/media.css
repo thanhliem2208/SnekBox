@@ -9,6 +9,15 @@
   .specs-grid {
     grid-template-columns: 1fr;
   }
+
+  .admin-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .admin-create-form__grid,
+  .admin-filters {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 640px) {

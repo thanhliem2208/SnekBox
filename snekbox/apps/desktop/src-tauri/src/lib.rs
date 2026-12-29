@@ -6,9 +6,10 @@ use desktop::window::{emit_window_visibility, handle_close_requested, show_main_
 use snekbox_assistant::ExportedProfile;
 use snekbox_backup::{load_backup_schedule, save_backup_schedule, BackupScheduler};
 use snekbox_config::{
-    get_vip_status, load_registry, load_settings, load_vip_cache, RegistryData, Settings, VipCache,
+    get_vip_status, load_registry, load_settings, load_vip_cache, verify_online_vip_key,
+    RegistryData, Settings, VipCache, VIP_ONLINE_VERIFY_URL,
 };
-use snekbox_core::{AppStateSnapshot, HealthReport, ServiceSummary, SiteRecord};
+use snekbox_core::{AppStateSnapshot, HealthReport, ServiceSummary, SiteRecord, SnekBoxError};
 use snekbox_database::DatabaseClient;
 use snekbox_projects::LaunchSession;
 use snekbox_services::{
@@ -754,6 +755,32 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let st = init_handle.state::<AppState>();
                 let _ = st.refresh_health();
+                let (vip_key, vip_verify_url) = {
+                    let s = st.settings.read().unwrap();
+                    (s.vip_key.trim().to_string(), s.vip_verify_url.trim().to_string())
+                };
+                if !vip_key.is_empty() {
+                    let verify_url = if vip_verify_url.is_empty() {
+                        VIP_ONLINE_VERIFY_URL.to_string()
+                    } else {
+                        vip_verify_url
+                    };
+                    let cache_file = st.paths.vip_cache_file();
+                    match verify_online_vip_key(&vip_key, &verify_url, Some(&cache_file)).await {
+                        Ok(cache) => {
+                            if let Ok(mut slot) = st.vip_cache.write() {
+                                *slot = Some(cache);
+                            }
+                        }
+                        Err(SnekBoxError::Validation(_)) => {
+                            if let Ok(mut slot) = st.vip_cache.write() {
+                                *slot = None;
+                            }
+                            let _ = fs::remove_file(&cache_file);
+                        }
+                        Err(_) => {}
+                    }
+                }
                 let (autostart, db_server, is_hybrid) = {
                     let s = st.settings.read().unwrap();
                     (
