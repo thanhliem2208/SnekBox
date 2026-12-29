@@ -337,7 +337,7 @@
     document.querySelector('#open-mailpit')?.addEventListener('click', () => snekbox.request(() => window.api.openUrl('http://127.0.0.1:8025/')));
     document.querySelector('#open-phpmyadmin')?.addEventListener('click', () => {
       const port = snekbox.state.current?.settings?.apachePort || 80;
-      snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/`));
+      snekbox.request(() => window.api.openUrl(`http://localhost:${port}/phpmyadmin/`));
     });
     document.querySelector('#open-terminal')?.addEventListener('click', () => {
       const site = document.querySelector('#terminal-site')?.value;

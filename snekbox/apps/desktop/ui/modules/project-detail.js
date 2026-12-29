@@ -332,7 +332,7 @@
       const acts = snekbox.makeEl('div', 'filter-strip');
       const port = snekbox.state.current?.settings?.apachePort || 80;
       acts.append(
-        snekbox.button('Mở phpMyAdmin ↗', () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(site.dbName)}`)), false, 'primary'),
+        snekbox.button('Mở phpMyAdmin ↗', () => snekbox.request(() => window.api.openUrl(`http://localhost:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(site.dbName)}`)), false, 'primary'),
         snekbox.button('Backup Database', () => snekbox.request(() => window.api.backupDatabase(site.dbName), `Đã backup ${site.dbName}.`)),
         snekbox.button('Quản lý tất cả DB', () => snekbox.showView('databases'), false, 'quiet')
       );
@@ -464,8 +464,8 @@
       const port = snekbox.state.current?.settings?.apachePort || 80;
       const db = currentDetail.site.dbName;
       const url = db
-        ? `http://127.0.0.1:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db)}`
-        : `http://127.0.0.1:${port}/phpmyadmin/`;
+        ? `http://localhost:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db)}`
+        : `http://localhost:${port}/phpmyadmin/`;
       snekbox.request(() => window.api.openUrl(url));
     });
     document.querySelector('#pd-clear-cache')?.addEventListener('click', async () => {

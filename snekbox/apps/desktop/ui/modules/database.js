@@ -273,7 +273,7 @@
     sizeCell.append(snekbox.makeEl('span', 'item-name__sub', `${db.tableCount} bảng · ${snekbox.formatBytes(db.sizeBytes)}`));
 
     const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
-    const pma = snekbox.button('phpMyAdmin', () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db.name)}`)), false, 'quiet');
+    const pma = snekbox.button('phpMyAdmin', () => snekbox.request(() => window.api.openUrl(`http://localhost:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db.name)}`)), false, 'quiet');
     pma.classList.add('button--compact');
     const importBtn = snekbox.button('Import', async () => {
       const sqlPath = await snekbox.invokeData(() => window.api.pickSql());

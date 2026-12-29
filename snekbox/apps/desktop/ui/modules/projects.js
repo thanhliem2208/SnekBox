@@ -44,7 +44,7 @@
       { label: 'Mở Terminal ngoài', action: () => snekbox.request(() => window.api.openTerminal(site.name)) }
     );
     if (site.dbName) {
-      openItems.push({ label: `phpMyAdmin (${site.dbName})`, action: () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${data.settings.apachePort}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(site.dbName)}`)) });
+      openItems.push({ label: `phpMyAdmin (${site.dbName})`, action: () => snekbox.request(() => window.api.openUrl(`http://localhost:${data.settings.apachePort}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(site.dbName)}`)) });
     }
     const maintenanceItems = [
       { label: 'Chỉnh sửa .env', action: () => snekbox.modules.projectDetail?.open(site.name, 'env') },

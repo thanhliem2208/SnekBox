@@ -394,7 +394,7 @@
         if (act === 'scaffold') snekbox.modules.scaffold?.open();
         else if (act === 'phpmyadmin') {
           const port = snekbox.state.current?.settings?.apachePort || 80;
-          snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/`));
+          snekbox.request(() => window.api.openUrl(`http://localhost:${port}/phpmyadmin/`));
         } else {
           snekbox.showView(act);
         }

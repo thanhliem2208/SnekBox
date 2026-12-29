@@ -284,6 +284,9 @@ pub fn ensure_apache_deps(
         }
     }
 
+    fs::create_dir_all(paths.runtime.join("php-sessions"))?;
+    fs::create_dir_all(paths.runtime.join("php-tmp"))?;
+
     let required_exts = [
         "curl", "fileinfo", "gd", "intl", "mbstring", "mysqli", "openssl", "pdo_mysql", "zip",
     ];
