@@ -84,8 +84,34 @@
     }).filter(Boolean));
   }
 
-  function showView(name) {
+  let lastViewTimer;
+  let lastViewSaving = false;
+  let pendingLastView = '';
+  const benchmarkEnabled = window.__SNEKBOX_BENCHMARK__ === true;
+  let navigationVersion = 0;
+
+  async function saveLastView() {
+    if (lastViewSaving || !pendingLastView) return;
+    const view = pendingLastView;
+    pendingLastView = '';
+    lastViewSaving = true;
+    const result = await window.api.saveLastView(view).catch(() => null);
+    lastViewSaving = false;
+    if (result?.ok) {
+      if (snekbox.state.current?.settings) snekbox.state.current.settings.lastView = view;
+      if (pendingLastView === view) pendingLastView = '';
+    } else if (!pendingLastView) {
+      snekbox.toast(result?.error || 'Không thể lưu màn hình cuối.', 'warning');
+    }
+    if (pendingLastView) saveLastView();
+  }
+
+  function showView(name, startup = false) {
     const target = document.querySelector(`#view-${name}`) ? name : 'dashboard';
+    const previous = snekbox.state.activeView;
+    const version = ++navigationVersion;
+    const started = benchmarkEnabled && !startup ? performance.now() : 0;
+    let viewReady;
     if (snekbox.state.activeView === 'settings' && target !== 'settings') snekbox.modules.settings?.cancelThemePreview();
     document.body.removeAttribute('data-mobile-nav');
     document.querySelector('#mobile-nav-toggle')?.setAttribute('aria-expanded', 'false');
@@ -103,28 +129,41 @@
     });
 
     if (target === 'dashboard') {
-      snekbox.modules.dashboard?.refresh(false);
+      viewReady = snekbox.modules.dashboard?.refresh(false);
       snekbox.modules.dashboard?.startPolling();
       window.dispatchEvent(new CustomEvent('devtool-dashboard-show'));
     } else {
       snekbox.modules.dashboard?.stopPolling();
     }
-    if (target === 'services') snekbox.modules.services?.onShow();
-    if (target === 'sites') snekbox.modules.projects?.render();
-    if (target === 'databases') snekbox.modules.database?.loadDatabases();
-    if (target === 'backup') snekbox.modules.backup?.loadBackups();
-    if (target === 'nasani') snekbox.modules.nasani?.populateSites();
-    if (target === 'multilang') snekbox.modules.multilang?.initView();
-    if (target === 'deploy') snekbox.modules.deploy?.initView();
-    if (target === 'terminal') snekbox.modules.terminal?.populateSites();
-    if (target === 'git') snekbox.modules.git?.refresh();
-    if (target === 'settings') snekbox.modules.settings?.fillSettings();
-    if (target === 'logs') snekbox.modules.logs?.loadLogs();
-    snekbox.modules.logs?.syncPolling();
+    if (previous !== target) window.dispatchEvent(new Event('snekbox-view-change'));
+    if (target === 'services') viewReady = snekbox.modules.services?.onShow();
+    if (target === 'sites') viewReady = snekbox.modules.projects?.render();
+    if (target === 'databases') viewReady = snekbox.modules.database?.loadDatabases();
+    if (target === 'backup') viewReady = snekbox.modules.backup?.loadBackups();
+    if (target === 'nasani') viewReady = snekbox.modules.nasani?.populateSites();
+    if (target === 'multilang') viewReady = snekbox.modules.multilang?.initView();
+    if (target === 'deploy') viewReady = snekbox.modules.deploy?.initView();
+    if (target === 'terminal') viewReady = snekbox.modules.terminal?.populateSites();
+    if (target === 'git') viewReady = snekbox.modules.git?.refresh();
+    if (target === 'settings') viewReady = snekbox.modules.settings?.fillSettings();
+    const logsReady = snekbox.modules.logs?.syncPolling();
+    if (target === 'logs') viewReady = logsReady;
 
-    if (target !== 'project-detail' && snekbox.state.current?.settings && snekbox.state.current.settings.lastView !== target) {
-      snekbox.state.current.settings.lastView = target;
-      window.api.setSettings({ lastView: target }).catch(() => {});
+    if (target !== 'project-detail' && snekbox.state.current?.settings &&
+        snekbox.state.current.workspace?.writable !== false &&
+        (pendingLastView || lastViewSaving || snekbox.state.current.settings.lastView !== target)) {
+      pendingLastView = target;
+      clearTimeout(lastViewTimer);
+      lastViewTimer = setTimeout(saveLastView, 200);
+    }
+    if (benchmarkEnabled && (startup || previous !== target) && snekbox.isWindowVisible()) {
+      Promise.resolve(viewReady).then(() => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (version === navigationVersion && snekbox.isWindowVisible()) {
+            window.api.benchmarkViewReady(performance.now() - started, startup);
+          }
+        }));
+      }).catch(() => {});
     }
   }
 
@@ -140,7 +179,7 @@
     renderPinnedNav();
     snekbox.modules.services?.render(data);
     snekbox.modules.logs?.populateServices(data);
-    snekbox.modules.projects?.render(data);
+    if (snekbox.state.activeView === 'sites') snekbox.modules.projects?.render(data);
     snekbox.modules.settings?.renderHealth(data.health);
     renderTools(data);
     if (snekbox.state.activeView === 'dashboard') {
@@ -331,6 +370,20 @@
     Object.values(snekbox.modules).forEach(mod => {
       if (typeof mod?.init === 'function') mod.init();
     });
+    let visibilityVersion = 0;
+    function updateWindowVisibility(visible) {
+      snekbox.windowVisible = visible;
+      window.dispatchEvent(new Event('snekbox-window-visibility'));
+    }
+    window.api.onWindowVisibility?.(visible => {
+      visibilityVersion++;
+      updateWindowVisibility(visible);
+    });
+    window.api.windowVisible?.().then(res => {
+      if (!visibilityVersion) updateWindowVisibility(res?.ok ? res.data : true);
+    }).catch(() => {
+      if (!visibilityVersion) updateWindowVisibility(true);
+    });
     window.api.onStatus?.(renderAll);
     window.api.onNotice?.(msg => {
       snekbox.showNotice(msg, true);
@@ -358,7 +411,7 @@
     if (initial?.ok) {
       renderAll(initial.data);
       const startView = initial.data.settings?.lastView || 'dashboard';
-      showView(startView);
+      showView(startView, true);
     } else {
       showView('dashboard');
       snekbox.modules.dashboard?.renderError(initial?.error || 'Không thể kết nối backend Tauri.', retryBootstrap);

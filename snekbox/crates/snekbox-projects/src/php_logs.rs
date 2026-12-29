@@ -13,6 +13,9 @@ use std::sync::OnceLock;
 const HEAD_HASH_BYTES: usize = 256;
 const DEFAULT_TAIL_BYTES: u64 = 256 * 1024;
 const MAX_GROUPS: usize = 80;
+const MAX_GROUP_BYTES: usize = 512 * 1024;
+const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
+const MAX_TRACE_FRAMES: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +27,12 @@ pub struct LogCursor {
     pub size: u64,
     pub head_hash: String,
     pub head_len: usize,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub created_at_millis: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<ParsedEvent>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,18 +59,70 @@ fn head_hash_n(file_path: &Path, max_bytes: usize) -> (String, usize) {
     (hex::encode(hasher.finalize()), n)
 }
 
-fn read_range_utf8(file_path: &Path, start: u64, end: u64) -> String {
-    if end <= start {
-        return String::new();
+fn creation_time(metadata: &fs::Metadata) -> Option<u64> {
+    metadata.created().ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|time| u64::try_from(time.as_millis()).ok())
+}
+
+fn is_partial_at(path: &Path, offset: u64) -> bool {
+    if offset == 0 { return false; }
+    let Ok(mut file) = File::open(path) else { return false; };
+    let mut byte = [0];
+    file.seek(SeekFrom::Start(offset - 1)).is_ok() && file.read_exact(&mut byte).is_ok() && byte[0] != b'\n'
+}
+
+struct LogChunk {
+    bytes: Vec<u8>,
+    next_offset: u64,
+    partial: bool,
+    clipped: bool,
+}
+
+fn read_log_chunk(
+    path: &Path,
+    start: u64,
+    size: u64,
+    discard_prefix: bool,
+    follow: bool,
+) -> Result<LogChunk> {
+    if size <= start {
+        return Ok(LogChunk { bytes: Vec::new(), next_offset: start, partial: discard_prefix, clipped: false });
     }
-    let len = (end - start) as usize;
-    let Ok(mut f) = File::open(file_path) else {
-        return String::new();
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take((size - start).min(DEFAULT_TAIL_BYTES)).read_to_end(&mut bytes)?;
+    let consumed = if follow {
+        bytes.iter().rposition(|byte| *byte == b'\n').map(|i| i + 1).unwrap_or_else(|| {
+            if bytes.len() as u64 == DEFAULT_TAIL_BYTES { bytes.len() } else { 0 }
+        })
+    } else {
+        bytes.len()
     };
-    let _ = f.seek(SeekFrom::Start(start));
-    let mut buf = vec![0u8; len];
-    let n = f.read(&mut buf).unwrap_or(0);
-    String::from_utf8_lossy(&buf[..n]).into_owned()
+    let prefix = if discard_prefix {
+        bytes[..consumed].iter().position(|byte| *byte == b'\n').map_or(consumed, |i| i + 1)
+    } else {
+        0
+    };
+    let partial = if consumed == 0 { discard_prefix } else { bytes[consumed - 1] != b'\n' };
+    let clipped = follow && partial && !discard_prefix && consumed > 0;
+    let kept = if clipped {
+        let limit = consumed.min(MAX_LOG_LINE_BYTES);
+        utf8_log_prefix(&bytes[..consumed], limit).len()
+    } else if partial && follow {
+        prefix
+    } else {
+        consumed
+    };
+    bytes.truncate(kept);
+    bytes.drain(..prefix);
+    Ok(LogChunk {
+        bytes,
+        next_offset: start + consumed as u64,
+        partial,
+        clipped,
+    })
 }
 
 pub fn discover_project_log_files(paths: &WorkspacePaths, site: &SiteRecord) -> Vec<DiscoveredLog> {
@@ -130,7 +191,8 @@ pub fn create_log_cursors(log_files: &[DiscoveredLog]) -> HashMap<String, LogCur
     let mut map = HashMap::new();
     for item in log_files {
         let key = item.file_path.display().to_string();
-        let size = fs::metadata(&item.file_path).map(|m| m.len()).unwrap_or(0);
+        let metadata = fs::metadata(&item.file_path).ok();
+        let size = metadata.as_ref().map_or(0, |m| m.len());
         let (hh, hl) = if size > 0 {
             head_hash_n(&item.file_path, HEAD_HASH_BYTES)
         } else {
@@ -146,6 +208,9 @@ pub fn create_log_cursors(log_files: &[DiscoveredLog]) -> HashMap<String, LogCur
                 size,
                 head_hash: hh,
                 head_len: hl,
+                partial: is_partial_at(&item.file_path, size),
+                created_at_millis: metadata.as_ref().and_then(creation_time),
+                pending: None,
             },
         );
     }
@@ -250,21 +315,160 @@ fn resolve_blade_mapping(file_path: &str, target_line: u32) -> Option<Value> {
     }))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn log_chunk_advances_only_past_complete_lines() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"first\nsecond \xe1\xba").unwrap();
+        let size = file.as_file().metadata().unwrap().len();
+        let first = read_log_chunk(file.path(), 0, size, false, true).unwrap();
+        assert_eq!(first.bytes.as_slice(), b"first\n");
+        assert_eq!(first.next_offset, 6);
+        assert!(!first.partial);
+        file.write_all(b"\xbf\n").unwrap();
+        let size = file.as_file().metadata().unwrap().len();
+        let second = read_log_chunk(file.path(), first.next_offset, size, false, true).unwrap();
+        assert_eq!(second.bytes.as_slice(), "second ế\n".as_bytes());
+        assert_eq!(second.next_offset, size);
+    }
+
+    #[test]
+    fn trace_split_across_chunks_is_grouped_once() {
+        let first_line = b"PHP Warning: first\n";
+        let header = b"PHP Fatal error: second\n";
+        let first = LogChunk {
+            bytes: [first_line.as_slice(), header.as_slice()].concat(),
+            next_offset: (first_line.len() + header.len()) as u64,
+            partial: false,
+            clipped: false,
+        };
+        let mut events = Vec::new();
+        let pending = visit_log_events(&first, "", None, |event| events.push(event));
+        assert_eq!(events.len(), 1);
+
+        let bytes = b"Stack trace:\n#0 /www/app.php(10): run()\n".to_vec();
+        let second = LogChunk { next_offset: first.next_offset + bytes.len() as u64, bytes, partial: false, clipped: false };
+        let last = visit_log_events(&second, "", pending, |event| events.push(event));
+        events.extend(last);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].frames.len(), 1);
+        assert_eq!(events[1].raw_sample.lines().count(), 3);
+    }
+
+    #[test]
+    fn oversized_line_preserves_error_prefix_and_resumes_at_next_line() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(file, "PHP Fatal error: {}\nPHP Warning: next\n", "x".repeat(DEFAULT_TAIL_BYTES as usize + 8)).unwrap();
+        let size = file.as_file().metadata().unwrap().len();
+        let first = read_log_chunk(file.path(), 0, size, false, true).unwrap();
+        assert!(first.clipped);
+        assert_eq!(first.bytes.len(), MAX_LOG_LINE_BYTES);
+        let pending = visit_log_events(&first, "", None, |_| panic!("only one header"));
+        let second = read_log_chunk(file.path(), first.next_offset, size, first.partial, true).unwrap();
+        let mut events = Vec::new();
+        let last = visit_log_events(&second, "", pending, |event| events.push(event));
+        events.extend(last);
+        assert_eq!(events.len(), 2);
+        assert!(events[0].message.starts_with("PHP Fatal error:"));
+        assert!(events[1].message.contains("next"));
+        assert_eq!(second.next_offset, size);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ParsedEvent {
     event_type: String,
     severity: String,
     timestamp: String,
     message: String,
     referer_host: String,
-    raw_lines: Vec<String>,
+    raw_sample: String,
     frames: Vec<Value>,
 }
 
-fn classify_header(line: &str) -> Option<(String, String, String, String, String)> {
+fn utf8_log_prefix(bytes: &[u8], limit: usize) -> &[u8] {
+    let prefix = &bytes[..limit];
+    if limit < bytes.len() {
+        if let Err(error) = std::str::from_utf8(prefix) {
+            if error.error_len().is_none() {
+                return &prefix[..error.valid_up_to()];
+            }
+        }
+    }
+    prefix
+}
+
+fn visit_log_events(
+    chunk: &LogChunk,
+    project_dir: &str,
+    mut current: Option<ParsedEvent>,
+    mut visit: impl FnMut(ParsedEvent),
+) -> Option<ParsedEvent> {
+    for raw in chunk.bytes.split_inclusive(|byte| *byte == b'\n') {
+        let limit = raw.len().min(MAX_LOG_LINE_BYTES);
+        let text = String::from_utf8_lossy(utf8_log_prefix(raw, limit));
+        let line = text.trim_end_matches(['\n', '\r']);
+        let body = fcgid_payload(line).unwrap_or(line);
+        let trimmed = body.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let continuation = trimmed.starts_with('#')
+            || trimmed.starts_with("Stack trace:")
+            || trimmed.starts_with("thrown in ")
+            || trimmed.starts_with("Next ")
+            || body.starts_with("  ")
+            || body.starts_with('\t');
+        if continuation {
+            if let Some(event) = current.as_mut() {
+                append_raw_sample(&mut event.raw_sample, line);
+                push_frame_from_line(&mut event.frames, body, project_dir);
+                continue;
+            }
+        }
+        if let Some((event_type, severity, timestamp, message, referer_host)) = classify_header(line, trimmed) {
+            if let Some(previous) = current.take() {
+                visit(previous);
+            }
+            let mut frames = Vec::new();
+            push_frame_from_line(&mut frames, &message, project_dir);
+            let mut raw_sample = String::new();
+            append_raw_sample(&mut raw_sample, line);
+            current = Some(ParsedEvent {
+                event_type, severity, timestamp, message, referer_host,
+                raw_sample,
+                frames,
+            });
+        }
+    }
+    current
+}
+
+fn append_raw_sample(sample: &mut String, line: &str) {
+    const LIMIT: usize = 2000;
+    if sample.len() < LIMIT {
+        let bytes = line.floor_char_boundary(line.len().min(LIMIT - sample.len() - 1));
+        sample.push_str(&line[..bytes]);
+        sample.push('\n');
+    }
+}
+
+fn fcgid_payload(line: &str) -> Option<&str> {
+    if !line.contains("mod_fcgid:") {
+        return None;
+    }
     static FCGID_RE: OnceLock<Regex> = OnceLock::new();
-    let fcgid_re = FCGID_RE.get_or_init(|| {
+    let regex = FCGID_RE.get_or_init(|| {
         Regex::new(r"mod_fcgid:\s+stderr:\s*(.+?)(?:,\s*referer:\s*https?://([^/:\s]+).*)?$").unwrap()
     });
+    regex.captures(line)?.get(1).map(|capture| capture.as_str())
+}
+
+fn classify_header(line: &str, body: &str) -> Option<(String, String, String, String, String)> {
     static REFERER_RE: OnceLock<Regex> = OnceLock::new();
     let referer_re = REFERER_RE.get_or_init(|| Regex::new(r"referer:\s*https?://([^/:\s]+)").unwrap());
     static TS_RE: OnceLock<Regex> = OnceLock::new();
@@ -298,11 +502,6 @@ fn classify_header(line: &str) -> Option<(String, String, String, String, String
         .captures(line)
         .map(|c| c[1].to_string())
         .unwrap_or_default();
-    let body = fcgid_re
-        .captures(line)
-        .map(|c| c[1].trim().to_string())
-        .unwrap_or_else(|| line.trim().to_string());
-
     let (etype, sev) = if body.contains("Fatal error") {
         ("Fatal error", "error")
     } else if body.contains("Parse error") {
@@ -318,10 +517,14 @@ fn classify_header(line: &str) -> Option<(String, String, String, String, String
     } else {
         return None;
     };
-    Some((etype.into(), sev.into(), timestamp, body, referer_host))
+    Some((etype.into(), sev.into(), timestamp, body.to_owned(), referer_host))
 }
 
 fn push_frame_from_line(frames: &mut Vec<Value>, line: &str, project_dir: &str) {
+    let actionable = |frame: &Value| frame["inProject"].as_bool() == Some(true) && frame["isVendor"].as_bool() != Some(true);
+    if frames.len() >= MAX_TRACE_FRAMES && frames.iter().any(actionable) {
+        return;
+    }
     static TRACE_RE: OnceLock<Regex> = OnceLock::new();
     let trace_re = TRACE_RE.get_or_init(|| {
         Regex::new(r"#\d+\s+([A-Za-z]:\\[^(\r\n]+\.php|/[^(\r\n]+\.php)\((\d+)\):\s*(.*)").unwrap()
@@ -334,7 +537,8 @@ fn push_frame_from_line(frames: &mut Vec<Value>, line: &str, project_dir: &str) 
     if let Some(cap) = trace_re.captures(line) {
         let file = cap[1].to_string();
         let line_no = cap[2].parse::<u32>().unwrap_or(0);
-        let call = cap[3].trim().to_string();
+        let call = cap[3].trim();
+        let call = &call[..call.floor_char_boundary(call.len().min(512))];
         let (rel, in_proj) = relative_to_project(project_dir, &file);
         let exists = Path::new(&file).exists();
         frames.push(json!({
@@ -361,40 +565,72 @@ fn push_frame_from_line(frames: &mut Vec<Value>, line: &str, project_dir: &str) 
             "exists": exists
         }));
     }
-}
-
-fn site_matches(site: &SiteRecord, event: &ParsedEvent) -> bool {
-    let dir_norm = normalize_slash(&site.directory).trim_end_matches('/').to_string();
-    let host_low = site.host.to_ascii_lowercase();
-    let name_low = site.name.to_ascii_lowercase();
-    if !event.referer_host.is_empty() && !host_low.is_empty() && event.referer_host == host_low {
-        return true;
-    }
-    for f in &event.frames {
-        let file_norm = normalize_slash(f["file"].as_str().unwrap_or(""));
-        if !dir_norm.is_empty() && file_norm.starts_with(&format!("{}/", dir_norm)) {
-            return true;
+    if frames.len() > MAX_TRACE_FRAMES {
+        let newest = frames.pop().unwrap();
+        if actionable(&newest) {
+            frames[MAX_TRACE_FRAMES - 1] = newest;
         }
     }
-    let msg_norm = normalize_slash(&event.message);
-    if !dir_norm.is_empty() && msg_norm.contains(&dir_norm) {
-        return true;
+}
+
+struct LogSiteMatch {
+    directory: String,
+    directory_prefix: String,
+    host: String,
+    name_segment: String,
+}
+
+impl LogSiteMatch {
+    fn new(site: &SiteRecord) -> Self {
+        let directory = normalize_slash(&site.directory).trim_end_matches('/').to_owned();
+        let directory_prefix = format!("{}/", directory);
+        let name_segment = if site.name.is_empty() { String::new() } else {
+            format!("/{}/", site.name.to_ascii_lowercase())
+        };
+        Self { directory, directory_prefix, host: site.host.to_ascii_lowercase(), name_segment }
     }
-    if !host_low.is_empty() && msg_norm.contains(&host_low) {
-        return true;
+
+    fn matches(&self, host: &str, message: &str, frames: &[String]) -> bool {
+        (!self.host.is_empty() && (self.host == host || message.contains(&self.host)))
+            || (!self.directory.is_empty() && (message.contains(&self.directory)
+                || frames.iter().any(|frame| frame.starts_with(&self.directory_prefix))))
+            || (!self.name_segment.is_empty() && message.contains(&self.name_segment))
     }
-    if !name_low.is_empty() && msg_norm.contains(&format!("/{}/", name_low)) {
-        return true;
+}
+
+enum LogAttribution {
+    Project,
+    OtherSite,
+    Unknown,
+}
+
+fn log_attribution(event: &ParsedEvent, project: &LogSiteMatch, other_sites: &[LogSiteMatch]) -> LogAttribution {
+    let message = normalize_slash(&event.message);
+    let frames: Vec<_> = event.frames.iter().filter_map(|frame| frame["file"].as_str())
+        .map(normalize_slash).collect();
+    if project.matches(&event.referer_host, &message, &frames) {
+        return LogAttribution::Project;
     }
-    false
+    for site in other_sites {
+        if site.matches(&event.referer_host, &message, &frames) {
+            return LogAttribution::OtherSite;
+        }
+    }
+    LogAttribution::Unknown
+}
+
+#[derive(Default)]
+struct LogGroups {
+    entries: Vec<Value>,
+    index: HashMap<String, usize>,
+    bytes: usize,
+    dropped: usize,
 }
 
 fn finalize_event(
     event: ParsedEvent,
-    site: &SiteRecord,
     source_label: &str,
-    bucket: &mut Vec<Value>,
-    index_map: &mut HashMap<String, usize>,
+    bucket: &mut LogGroups,
 ) {
     let target_frame = event
         .frames
@@ -419,24 +655,24 @@ fn finalize_event(
         (String::new(), 0, String::new(), false, false)
     };
     let deleted = !target_file.is_empty() && target_in_proj && !target_exists;
-    let blade_info = if !target_file.is_empty() {
-        resolve_blade_mapping(&target_file, target_line)
-    } else {
-        None
-    };
-
     let msg_prefix: String = event.message.chars().take(120).collect();
     let key = format!("{}|{}|{}|{}", event.event_type, target_file, target_line, msg_prefix);
-    if let Some(&pos) = index_map.get(&key) {
-        let count = bucket[pos]["count"].as_u64().unwrap_or(1) + 1;
-        bucket[pos]["count"] = json!(count);
+    if let Some(&pos) = bucket.index.get(&key) {
+        let entry = &mut bucket.entries[pos];
+        let count = entry["count"].as_u64().unwrap_or(1) + 1;
+        entry["count"] = json!(count);
         if !event.timestamp.is_empty() {
-            bucket[pos]["lastSeen"] = json!(event.timestamp);
+            entry["lastSeen"] = json!(event.timestamp);
         }
         return;
     }
+    if bucket.entries.len() >= MAX_GROUPS {
+        bucket.dropped += 1;
+        return;
+    }
 
-    let raw_sample = event.raw_lines.join("\n");
+    let blade_info = resolve_blade_mapping(&target_file, target_line);
+    let raw_sample = event.raw_sample.trim_end_matches('\n');
     let group = json!({
         "key": key,
         "type": event.event_type,
@@ -457,13 +693,16 @@ fn finalize_event(
         "vendorOnly": vendor_only,
         "bladeInfo": blade_info,
         "frames": event.frames,
-        "rawSample": raw_sample.chars().take(2000).collect::<String>()
+        "rawSample": raw_sample
     });
-    if bucket.len() < MAX_GROUPS {
-        index_map.insert(key, bucket.len());
-        bucket.push(group);
+    let bytes = group.to_string().len() + 32;
+    if bucket.bytes + bytes > MAX_GROUP_BYTES {
+        bucket.dropped += 1;
+        return;
     }
-    let _ = site;
+    bucket.index.insert(key, bucket.entries.len());
+    bucket.entries.push(group);
+    bucket.bytes += bytes;
 }
 
 pub fn analyze_project_logs(
@@ -474,94 +713,68 @@ pub fn analyze_project_logs(
     mode: &str,
 ) -> Result<Value> {
     let files = discover_project_log_files(paths, site);
+    let project_match = LogSiteMatch::new(site);
+    let other_sites: Vec<_> = all_sites.iter().filter(|record| record.name != site.name)
+        .map(LogSiteMatch::new).collect();
     let mut next_cursors = HashMap::new();
-    let mut project_groups = Vec::new();
-    let mut project_idx = HashMap::new();
-    let mut unattr_groups = Vec::new();
-    let mut unattr_idx = HashMap::new();
+    let mut project_groups = LogGroups::default();
+    let mut unattr_groups = LogGroups::default();
     let mut ignored_other_sites = 0usize;
     let mut rotated_files = Vec::new();
+    let mut skipped_files = Vec::new();
 
     for item in files {
         let key = item.file_path.display().to_string();
-        if !item.file_path.exists() {
-            continue;
-        }
-        let size = fs::metadata(&item.file_path).map(|m| m.len()).unwrap_or(0);
+        let Ok(metadata) = fs::metadata(&item.file_path) else { continue; };
+        let size = metadata.len();
+        let created_at_millis = creation_time(&metadata);
+        let (hh, hl) = head_hash_n(&item.file_path, HEAD_HASH_BYTES);
         let prev = cursors.and_then(|c| c.get(&key));
-        let (start, rotated) = if mode == "since" {
+        let (start, discard_prefix, pending) = if mode == "since" {
             if let Some(p) = prev {
-                let (check_hash, _) = if p.head_len > 0 {
-                    head_hash_n(&item.file_path, p.head_len)
+                let prior_head = if p.head_len == hl {
+                    hh.clone()
                 } else {
-                    (String::new(), 0)
+                    head_hash_n(&item.file_path, p.head_len.min(HEAD_HASH_BYTES)).0
                 };
-                if size < p.offset || (!p.head_hash.is_empty() && p.head_hash != check_hash) {
+                let replaced = p.created_at_millis.zip(created_at_millis).is_some_and(|(old, new)| old != new);
+                if replaced || size < p.offset || (!p.head_hash.is_empty() && p.head_hash != prior_head) {
                     rotated_files.push(item.label.clone());
-                    (0u64, true)
+                    (0u64, false, None)
                 } else {
-                    (p.offset, false)
+                    (p.offset, p.partial, p.pending.clone())
                 }
             } else {
-                (size.saturating_sub(DEFAULT_TAIL_BYTES), false)
+                let start = size.saturating_sub(DEFAULT_TAIL_BYTES);
+                (start, is_partial_at(&item.file_path, start), None)
             }
         } else {
-            (size.saturating_sub(DEFAULT_TAIL_BYTES), false)
+            let start = size.saturating_sub(DEFAULT_TAIL_BYTES);
+            (start, is_partial_at(&item.file_path, start), None)
         };
-        let _ = rotated;
-        let (hh, hl) = head_hash_n(&item.file_path, HEAD_HASH_BYTES);
-        let chunk = read_range_utf8(&item.file_path, start, size);
-
-        let mut events: Vec<ParsedEvent> = Vec::new();
-        let mut current: Option<ParsedEvent> = None;
-        for line in chunk.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let is_cont = line.trim_start().starts_with('#')
-                || line.trim_start().starts_with("Stack trace:")
-                || line.trim_start().starts_with("thrown in ")
-                || line.trim_start().starts_with("Next ")
-                || line.starts_with("  ")
-                || line.starts_with('\t');
-            if is_cont {
-                if let Some(ref mut ev) = current {
-                    ev.raw_lines.push(line.to_string());
-                    push_frame_from_line(&mut ev.frames, line, &site.directory);
-                    continue;
-                }
-            }
-            if let Some((etype, sev, ts, msg, ref_host)) = classify_header(line) {
-                if let Some(prev_ev) = current.take() {
-                    events.push(prev_ev);
-                }
-                let mut frames = Vec::new();
-                push_frame_from_line(&mut frames, &msg, &site.directory);
-                current = Some(ParsedEvent {
-                    event_type: etype,
-                    severity: sev,
-                    timestamp: ts,
-                    message: msg,
-                    referer_host: ref_host,
-                    raw_lines: vec![line.to_string()],
-                    frames,
-                });
-            }
-        }
-        if let Some(last_ev) = current.take() {
-            events.push(last_ev);
+        let chunk = match read_log_chunk(&item.file_path, start, size, discard_prefix, mode == "since") {
+            Ok(chunk) => chunk,
+            Err(snekbox_core::SnekBoxError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if chunk.clipped {
+            skipped_files.push(item.label.clone());
         }
 
-        for ev in events {
-            if item.is_site_dedicated || site_matches(site, &ev) {
-                finalize_event(ev, site, &item.label, &mut project_groups, &mut project_idx);
-            } else if all_sites
-                .iter()
-                .any(|other| other.name != site.name && site_matches(other, &ev))
-            {
-                ignored_other_sites += 1;
-            } else {
-                finalize_event(ev, site, &item.label, &mut unattr_groups, &mut unattr_idx);
+        let mut finalize = |ev| {
+            let attribution = if item.is_site_dedicated { LogAttribution::Project } else {
+                log_attribution(&ev, &project_match, &other_sites)
+            };
+            match attribution {
+                LogAttribution::Project => finalize_event(ev, &item.label, &mut project_groups),
+                LogAttribution::OtherSite => ignored_other_sites += 1,
+                LogAttribution::Unknown => finalize_event(ev, &item.label, &mut unattr_groups),
+            }
+        };
+        let mut pending = visit_log_events(&chunk, &site.directory, pending, &mut finalize);
+        if mode != "since" || chunk.next_offset >= size {
+            if let Some(event) = pending.take() {
+                finalize(event);
             }
         }
 
@@ -571,20 +784,25 @@ pub fn analyze_project_logs(
                 file_path: key,
                 label: item.label,
                 is_site_dedicated: item.is_site_dedicated,
-                offset: size,
+                offset: chunk.next_offset,
                 size,
                 head_hash: hh,
                 head_len: hl,
+                partial: chunk.partial,
+                created_at_millis,
+                pending,
             },
         );
     }
 
     Ok(json!({
         "siteName": site.name,
-        "projectGroups": project_groups,
-        "unattributedGroups": unattr_groups,
+        "projectGroups": project_groups.entries,
+        "unattributedGroups": unattr_groups.entries,
+        "omittedEvents": project_groups.dropped + unattr_groups.dropped,
         "ignoredOtherSites": ignored_other_sites,
         "rotatedFiles": rotated_files,
+        "skippedFiles": skipped_files,
         "nextCursors": next_cursors,
         "cursors": next_cursors
     }))

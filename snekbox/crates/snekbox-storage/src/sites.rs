@@ -231,6 +231,7 @@ fn build_base_site(name: &str, directory: &Path, tld: &str) -> SiteRecord {
 }
 
 pub fn scan_sites(www: &Path, tld: &str) -> Result<Vec<SiteRecord>> {
+    crate::performance::record(|metrics| metrics.site_scans += 1);
     if !www.exists() {
         return Ok(Vec::new());
     }

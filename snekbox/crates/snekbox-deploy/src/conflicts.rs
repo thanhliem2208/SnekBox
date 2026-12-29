@@ -1,13 +1,14 @@
 use chrono::Utc;
-use snekbox_core::{sanitize_secret_text, Result};
-use snekbox_storage::write_json_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use snekbox_core::{sanitize_secret_text, Result};
+use snekbox_storage::write_json_atomic;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,35 +44,64 @@ pub struct BaselineDoc {
     pub files: HashMap<String, BaselineEntry>,
 }
 
-fn preview_cache() -> &'static Mutex<HashMap<String, HashMap<String, (String, String)>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, (String, String)>>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct PreviewDiffs {
+    items: HashMap<(String, String), (String, String, Instant)>,
 }
 
-pub fn store_preview_diff(preview_id: &str, rel_path: &str, local_text: String, remote_text: String) {
+fn preview_cache() -> &'static Mutex<PreviewDiffs> {
+    static CACHE: OnceLock<Mutex<PreviewDiffs>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PreviewDiffs::default()))
+}
+
+pub fn store_preview_diff(
+    preview_id: &str,
+    rel_path: &str,
+    local_text: String,
+    remote_text: String,
+) {
     let mut cache = preview_cache().lock().unwrap();
     cache
-        .entry(preview_id.to_string())
-        .or_default()
-        .insert(rel_path.to_string(), (local_text, remote_text));
+        .items
+        .retain(|_, (_, _, created)| created.elapsed() < Duration::from_secs(600));
+    if cache.items.len() >= 128 {
+        if let Some(oldest) = cache
+            .items
+            .iter()
+            .min_by_key(|(_, (_, _, created))| *created)
+            .map(|(id, _)| id.clone())
+        {
+            cache.items.remove(&oldest);
+        }
+    }
+    cache.items.insert(
+        (preview_id.to_string(), rel_path.to_string()),
+        (
+            sanitize_secret_text(&local_text),
+            sanitize_secret_text(&remote_text),
+            Instant::now(),
+        ),
+    );
 }
 
 pub fn get_conflict_file_diff(preview_id: &str, rel_path: &str) -> Value {
     let cache = preview_cache().lock().unwrap();
-    let pair = cache.get(preview_id).and_then(|m| m.get(rel_path));
+    let pair = cache
+        .items
+        .get(&(preview_id.to_string(), rel_path.to_string()))
+        .filter(|(_, _, created)| created.elapsed() < Duration::from_secs(600));
     match pair {
-        Some((local, remote)) => {
+        Some((local, remote, _)) => {
             let is_env = rel_path.ends_with(".env") || rel_path.contains("/.env");
             let local_out = if is_env {
                 "[ẨN NỘI DUNG .env]".to_string()
             } else {
-                sanitize_secret_text(local)
+                local.clone()
             };
             let remote_out = if is_env {
                 "[ẨN NỘI DUNG .env]".to_string()
             } else {
-                sanitize_secret_text(remote)
+                remote.clone()
             };
             json!({
                 "found": true,
@@ -94,13 +124,19 @@ pub fn build_baseline_key(
 ) -> String {
     let clean_dir = project_dir.trim().to_ascii_lowercase();
     let clean_host = host.trim().to_ascii_lowercase();
-    let norm_remote = format!("/{}", remote_base.trim().replace('\\', "/").trim_matches('/'));
+    let norm_remote = format!(
+        "/{}",
+        remote_base.trim().replace('\\', "/").trim_matches('/')
+    );
     let clean_env = if environment.trim().is_empty() {
         "demo".to_string()
     } else {
         environment.trim().to_ascii_lowercase()
     };
-    format!("{}::{}::{}::{}::{}", clean_dir, clean_host, port, norm_remote, clean_env)
+    format!(
+        "{}::{}::{}::{}::{}",
+        clean_dir, clean_host, port, norm_remote, clean_env
+    )
 }
 
 fn baseline_file_path(dir: &Path, key: &str) -> PathBuf {
@@ -210,11 +246,26 @@ mod tests {
     #[test]
     fn classifies_all_six_conflict_cases() {
         assert_eq!(classify_conflict(None, "a", None), ConflictCase::NewLocal);
-        assert_eq!(classify_conflict(Some("a"), "a", Some("a")), ConflictCase::Unchanged);
-        assert_eq!(classify_conflict(Some("a"), "b", Some("a")), ConflictCase::LocalModifiedOnly);
-        assert_eq!(classify_conflict(Some("a"), "a", Some("b")), ConflictCase::RemoteModifiedOnly);
-        assert_eq!(classify_conflict(Some("a"), "b", Some("b")), ConflictCase::BothModifiedSame);
-        assert_eq!(classify_conflict(Some("a"), "b", Some("c")), ConflictCase::BothModifiedConflict);
+        assert_eq!(
+            classify_conflict(Some("a"), "a", Some("a")),
+            ConflictCase::Unchanged
+        );
+        assert_eq!(
+            classify_conflict(Some("a"), "b", Some("a")),
+            ConflictCase::LocalModifiedOnly
+        );
+        assert_eq!(
+            classify_conflict(Some("a"), "a", Some("b")),
+            ConflictCase::RemoteModifiedOnly
+        );
+        assert_eq!(
+            classify_conflict(Some("a"), "b", Some("b")),
+            ConflictCase::BothModifiedSame
+        );
+        assert_eq!(
+            classify_conflict(Some("a"), "b", Some("c")),
+            ConflictCase::BothModifiedConflict
+        );
     }
 
     #[test]

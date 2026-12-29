@@ -68,10 +68,13 @@
     ['php.ini', 'memory_limit=512M\nupload_max_filesize=128M\npost_max_size=128M\n']
   ]);
   const serviceLogs = new Map();
+  const serviceLogEnds = new Map();
+  const serviceLogGenerations = new Map();
   function recordServiceLog(service, message, level = 'INFO') {
     const lines = serviceLogs.get(service.id) || [];
     lines.push(new Date().toISOString().slice(11, 23) + ` [${level}] ` + message);
     serviceLogs.set(service.id, lines.slice(-200));
+    serviceLogEnds.set(service.id, (serviceLogEnds.get(service.id) || 0) + 1);
   }
   for (const service of services.filter(item => item.installed && item.type === 'service')) {
     if (service.id === 'apache') {
@@ -91,6 +94,8 @@
   }
   const handlers = {
     state: snapshot,
+    windowVisible: () => true,
+    saveLastView: view => { settings.lastView = view; return true; },
     health: () => health,
     sites: () => sites,
     setSettings: value => {
@@ -144,7 +149,25 @@
     backupList: () => backups,
     backupScheduleGet: () => ({ items: [{ project: 'demo-shop', type: 'full', enabled: true, intervalHours: 24, retention: 10, lastSuccessAt: ago(30), nextRunAt: new Date(Date.now() + 3600000).toISOString() }], needsProjectSelection: false }),
     logs: (id, count = 100) => (serviceLogs.get(id) || []).slice(-count),
-    clearLogs: id => { serviceLogs.delete(id); return true; },
+    logsSince: (id, cursor, count) => {
+      const lines = serviceLogs.get(id) || [];
+      const end = serviceLogEnds.get(id) || 0;
+      const start = end - lines.length;
+      const generation = serviceLogGenerations.get(id) ?? null;
+      const reset = Boolean(cursor && cursor.generation !== generation);
+      const offset = Math.max(reset ? start : cursor?.offset ?? start, end - count);
+      return {
+        lines: lines.slice(Math.max(0, offset - start)),
+        cursor: { offset: end, generation },
+        skipped: Boolean(cursor && !reset && cursor.offset < Math.max(start, offset)),
+        reset
+      };
+    },
+    clearLogs: id => {
+      serviceLogs.delete(id);
+      serviceLogGenerations.set(id, (serviceLogGenerations.get(id) ?? 0) + 1);
+      return true;
+    },
     nodeVersions: () => ['node22', 'node20'],
     phpExtensionsList: phpId => ({ phpId, extensions: ['curl', 'mbstring', 'mysqli', 'pdo_mysql', 'openssl', 'gd', 'zip', 'intl'].map(name => ({ name, installed: true, enabled: true })) }),
     phpExtensionsSet: () => true,

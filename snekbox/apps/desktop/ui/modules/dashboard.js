@@ -1,8 +1,21 @@
 (() => {
   const snekbox = window.SnekBox;
-  let pollTimer = null;
   let lastStorageAt = 0;
   let activeFeed = 'alerts';
+  let activityRevision = 0;
+  let jobsRevision = 0;
+  let runningJobIds = new Set();
+  let forceMetrics = false;
+  const metricsPoller = snekbox.createPoller(() => {
+    const force = forceMetrics;
+    forceMetrics = false;
+    return refreshMetrics(force);
+  }, 3000);
+
+  function canPollMetrics() {
+    return snekbox.state.activeView === 'dashboard' && snekbox.isWindowVisible() &&
+      document.querySelector('#dash-resources')?.open === true;
+  }
 
   const JOB_STATUS_LABELS = {
     queued: { text: 'Chờ', cls: 'status--queued' },
@@ -73,7 +86,10 @@
       const li = snekbox.makeEl('li', 'job-row');
       const top = snekbox.makeEl('div', 'job-row__top');
       const info = snekbox.makeEl('div', 'job-row__info');
-      const stInfo = JOB_STATUS_LABELS[job.status] || { text: job.status, cls: '' };
+      const cancelling = Boolean(job.cancelRequestedAt) && (job.status === 'queued' || job.status === 'running');
+      const stInfo = cancelling
+        ? { text: 'Đang hủy', cls: 'status--warning' }
+        : JOB_STATUS_LABELS[job.status] || { text: job.status, cls: '' };
       info.append(
         snekbox.makeEl('span', 'tag-badge tag-badge--accent', JOB_TYPE_LABELS[job.type] || job.type),
         snekbox.makeEl('strong', 'job-row__title', job.project || job.label || job.id),
@@ -96,7 +112,7 @@
         });
       }, false, 'quiet'));
 
-      if (job.status === 'queued' || (job.status === 'running' && job.cancellable)) {
+      if (!cancelling && job.cancellable && (job.status === 'queued' || job.status === 'running')) {
         actions.append(snekbox.button('Hủy', async () => {
           await snekbox.request(() => window.api.jobsCancel(job.id), 'Đã gửi yêu cầu hủy.');
           refreshJobs();
@@ -133,9 +149,19 @@
     }));
   }
 
+  function applyJobs(items, fromEvent = false) {
+    const next = new Set((items || []).filter(job => job.status === 'running').map(job => job.id));
+    const started = [...next].some(id => !runningJobIds.has(id));
+    runningJobIds = next;
+    if (snekbox.state.activeView !== 'dashboard' || !snekbox.isWindowVisible()) return;
+    renderJobs(items);
+    if (fromEvent && started) switchFeedTab('jobs');
+  }
+
   async function refreshJobs() {
+    const revision = jobsRevision;
     const res = await window.api.jobsList?.().catch(() => null);
-    if (res?.ok) renderJobs(res.data);
+    if (res?.ok && revision === jobsRevision) applyJobs(res.data);
   }
 
   function renderServiceStrip(data) {
@@ -248,8 +274,10 @@
 
   async function renderActivity() {
     const list = document.querySelector('#dash-activity-list');
-    if (!list) return;
+    if (!list || !canShowActivity()) return;
+    const revision = ++activityRevision;
     const res = await window.api.activityList(10).catch(() => null);
+    if (revision !== activityRevision || !canShowActivity()) return;
     const items = res?.ok ? res.data : [];
     if (!items.length) {
       const li = snekbox.makeEl('li', 'dash-empty');
@@ -269,8 +297,15 @@
     }));
   }
 
+  function canShowActivity() {
+    return activeFeed === 'activity' && snekbox.state.activeView === 'dashboard' && snekbox.isWindowVisible();
+  }
+
   async function refreshMetrics(forceStorage = false) {
+    if (!snekbox.isWindowVisible() || snekbox.state.activeView !== 'dashboard') return;
     const sysRes = await window.api.telemetrySystem().catch(() => null);
+    if (snekbox.state.activeView !== 'dashboard' || !snekbox.isWindowVisible()) return;
+    if (!forceStorage && !canPollMetrics()) return;
     if (sysRes?.ok && sysRes.data) {
       const s = sysRes.data;
       document.querySelector('#dash-cpu-cores').textContent = `${s.cpu.cores}c`;
@@ -289,12 +324,12 @@
     }
 
     if (forceStorage || Date.now() - lastStorageAt > 60000) {
-      lastStorageAt = Date.now();
       const stRes = await window.api.telemetryStorage(forceStorage).catch(() => null);
       if (stRes?.ok && stRes.data) {
+        lastStorageAt = Date.now();
         const d = stRes.data;
         document.querySelector('#dash-storage-sub').textContent =
-          `www ${snekbox.formatBytes(d.wwwBytes)} · DB ${snekbox.formatBytes(d.databaseBytes)}`;
+          `${d.estimated ? 'Ước tính · ' : ''}www ${snekbox.formatBytes(d.wwwBytes)} · DB ${snekbox.formatBytes(d.databaseBytes)}`;
       }
     }
   }
@@ -307,36 +342,47 @@
     const dbCount = snekbox.state.databases.length;
     document.querySelector('#dash-counts-val').textContent = String((data.sites || []).length);
     document.querySelector('#dash-db-count').textContent = `${dbCount} DB`;
-    await Promise.all([refreshMetrics(forceStorage), renderAlerts(data), renderActivity(), refreshJobs()]);
+    if (forceStorage) {
+      forceMetrics = true;
+      metricsPoller.wakeOnce();
+    }
+    await Promise.all([renderAlerts(data), renderActivity(), refreshJobs()]);
   }
 
   function startPolling() {
-    stopPolling();
-    pollTimer = setInterval(() => {
-      if (snekbox.state.activeView === 'dashboard' && !document.hidden) {
-        refreshMetrics(false);
-      }
-    }, 3000);
+    metricsPoller.setEnabled(canPollMetrics());
   }
 
   function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    metricsPoller.setEnabled(false);
   }
 
   function init() {
+    document.querySelector('#dash-resources')?.addEventListener('toggle', startPolling);
+    document.addEventListener('visibilitychange', startPolling);
+    window.addEventListener('snekbox-window-visibility', startPolling);
+    function refreshVisibleFeed() {
+      if (snekbox.state.activeView !== 'dashboard' || !snekbox.isWindowVisible()) return;
+      refreshJobs();
+      renderActivity();
+    }
+    document.addEventListener('visibilitychange', refreshVisibleFeed);
+    window.addEventListener('snekbox-window-visibility', refreshVisibleFeed);
     document.querySelector('#dash-refresh-btn')?.addEventListener('click', () => refresh(true));
     document.querySelector('#dash-create-project')?.addEventListener('click', () => snekbox.modules.scaffold?.open());
     document.querySelector('#dash-view-all-sites')?.addEventListener('click', () => snekbox.showView('sites'));
     document.querySelector('#dash-ask-ai')?.addEventListener('click', () => snekbox.askAi('/check'));
     document.querySelectorAll('[data-dash-feed]').forEach(btn => {
-      btn.addEventListener('click', () => switchFeedTab(btn.dataset.dashFeed));
+      btn.addEventListener('click', () => {
+        if (btn.dataset.dashFeed === activeFeed) return;
+        switchFeedTab(btn.dataset.dashFeed);
+        renderActivity();
+      });
     });
     document.querySelector('#dash-jobs-clear')?.addEventListener('click', async () => {
+      const revision = jobsRevision;
       const res = await snekbox.invokeData(() => window.api.jobsClear());
-      if (res) renderJobs(res);
+      if (res && revision === jobsRevision) applyJobs(res);
     });
     document.querySelector('#dash-clear-activity')?.addEventListener('click', async () => {
       await snekbox.request(() => window.api.activityClear(), 'Đã xóa lịch sử.');
@@ -355,12 +401,8 @@
       });
     });
     window.api.onJobsUpdate?.(items => {
-      if (snekbox.state.activeView === 'dashboard') {
-        renderJobs(items);
-        if (Array.isArray(items) && items.some(j => j.status === 'running')) {
-          switchFeedTab('jobs');
-        }
-      }
+      jobsRevision++;
+      applyJobs(items, true);
     });
     switchFeedTab('alerts');
   }

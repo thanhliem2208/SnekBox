@@ -5,6 +5,7 @@ pub mod lock;
 pub mod logger;
 pub mod migration;
 pub mod paths;
+pub mod performance;
 pub mod sites;
 pub mod sqlite;
 
@@ -15,7 +16,7 @@ pub use lock::WorkspaceLock;
 pub use logger::ServiceLogger;
 pub use migration::{
     cleanup_apply, cleanup_preview, export_v2_rollback_to_v1, inspect_v1_workspace,
-    plan_v1_to_v2, run_v1_to_v2_migration, safe_dir_size, storage_overview,
+    dir_size_estimate, plan_v1_to_v2, run_v1_to_v2_migration, safe_dir_size, storage_overview,
     CleanupApplyResult, CleanupCandidate, CleanupPlan, MigrationInventoryItem,
     MigrationPlanReport, MigrationRunReport, MigrationStepRecord, RollbackExportReport,
     StorageRegionSummary, V1InspectionReport,

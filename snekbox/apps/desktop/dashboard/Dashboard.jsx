@@ -34,7 +34,6 @@ import {
   countServiceScope,
   computeCpuPercent,
   parseLogLine,
-  mergeLogTail,
   buildLogTabs,
 } from "./helpers.js";
 
@@ -556,7 +555,6 @@ function Dashboard({ data }) {
   const [lines, setLines] = useState([]);
   const [readError, setReadError] = useState("");
   const [readAt, setReadAt] = useState(0);
-  const [revision, setRevision] = useState(0);
   const [toolbarSlot, setToolbarSlot] = useState(() =>
     document.getElementById("devtool-toolbar"),
   );
@@ -564,14 +562,14 @@ function Dashboard({ data }) {
     document.getElementById("devtool-toolbar-action"),
   );
 
-  const history = useRef(new Map());
+  const cursors = useRef(new Map());
   const seq = useRef(0);
   const well = useRef(null);
   const scrollPosRef = useRef(0);
   const samples = useRef({});
   const sparkHistory = useRef({});
   const lock = useRef(false);
-  const inFlightRef = useRef(false);
+  const pollers = useRef(null);
   const epochRef = useRef(0);
 
   useEffect(() => {
@@ -605,118 +603,123 @@ function Dashboard({ data }) {
     return () => window.removeEventListener("devtool-select", onSelect);
   }, [data.services, select]);
 
+  const pollOptions = useRef(null);
+  const hasRunningServices = runnable.some(service => ["running", "starting", "stopping"].includes(service.state));
+  pollOptions.current = { installedIds, open, source, hasRunningServices };
+
   useEffect(() => {
     let disposed = false;
-    let timer = null;
-
-    async function poll() {
-      if (disposed) return;
-      if (
-        !document.hidden &&
-        stack.state.activeView === "dashboard" &&
-        !inFlightRef.current
-      ) {
-        inFlightRef.current = true;
-        const callEpoch = epochRef.current;
-        try {
-          const idList = installedIds.split(",").filter(Boolean);
-          const [telemetry, logs] = await Promise.all([
-            api.telemetryServices(),
-            open
-              ? Promise.all(
-                  idList.map(async (id) => [id, await api.logs(id, 500)]),
-                )
-              : Promise.resolve([]),
-          ]);
-          if (disposed) return;
-
-          const now = performance.now();
-          const nextMetrics = {};
-          const nextSpark = {};
-          for (const [id, m] of Object.entries(telemetry?.data || {})) {
-            const prev = samples.current[id];
-            const cpu = computeCpuPercent(
-              m,
-              prev,
-              now,
-              navigator.hardwareConcurrency || 1,
-            );
-            nextMetrics[id] = {
-              cpu,
-              ram: m.ramBytes ?? m.memoryBytes,
-              uptime: m.uptimeSec ?? m.uptimeSeconds,
-              pid: m.pid,
-            };
-            samples.current[id] = { ...m, now };
-            if (!m.pid || (prev?.pid && prev.pid !== m.pid)) {
-              sparkHistory.current[id] = [];
-            }
-            if (cpu != null) {
-              const prevPts = sparkHistory.current[id] || [];
-              const updatedPts = [...prevPts, cpu].slice(-12);
-              sparkHistory.current[id] = updatedPts;
-              nextSpark[id] = updatedPts;
-            } else {
-              nextSpark[id] = sparkHistory.current[id] || [];
-            }
-          }
-          setMetrics(nextMetrics);
-          setSparkMap(nextSpark);
-
-          if (open && callEpoch === epochRef.current) {
-            const added = [];
-            const errors = [];
-            for (const [id, res] of logs) {
-              if (!res?.ok) {
-                errors.push(id + " · " + (res?.error || "Không đọc được log."));
-                continue;
-              }
-              const tail = Array.isArray(res.data) ? res.data : [];
-              const prev = history.current.get(id) || [];
-              const freshLines = mergeLogTail(prev, tail);
-              for (const raw of freshLines) {
-                const parsed = parseLogLine(raw);
-                added.push({
-                  id,
-                  time: parsed.time,
-                  level: parsed.level,
-                  body: parsed.body,
-                  key: ++seq.current,
-                });
-              }
-              history.current.set(id, tail);
-            }
-            setReadError(errors.join(" · "));
-            if (added.length) {
-              setLines((old) => [...old, ...added].slice(-800));
-            }
-          }
-        } catch (e) {
-          if (!disposed) setReadError(String(e?.message || e));
-        } finally {
-          inFlightRef.current = false;
+    const active = () => stack.isWindowVisible() && stack.state.activeView === "dashboard";
+    const metricsPoller = stack.createPoller(async () => {
+      const telemetry = await api.telemetryServices().catch(() => null);
+      if (disposed || !active() || !pollOptions.current.hasRunningServices || !telemetry?.ok) return;
+      const now = performance.now();
+      const nextMetrics = {};
+      const nextSpark = {};
+      for (const [id, m] of Object.entries(telemetry?.data || {})) {
+        const prev = samples.current[id];
+        const cpu = computeCpuPercent(
+          m,
+          prev,
+          now,
+          navigator.hardwareConcurrency || 1,
+        );
+        nextMetrics[id] = {
+          cpu,
+          ram: m.ramBytes ?? m.memoryBytes,
+          uptime: m.uptimeSec ?? m.uptimeSeconds,
+          pid: m.pid,
+        };
+        samples.current[id] = { ...m, now };
+        if (!m.pid || (prev?.pid && prev.pid !== m.pid)) {
+          sparkHistory.current[id] = [];
+        }
+        if (cpu != null) {
+          const prevPts = sparkHistory.current[id] || [];
+          const updatedPts = [...prevPts, cpu].slice(-12);
+          sparkHistory.current[id] = updatedPts;
+          nextSpark[id] = updatedPts;
+        } else {
+          nextSpark[id] = sparkHistory.current[id] || [];
         }
       }
-      if (!disposed) timer = setTimeout(poll, 2500);
-    }
+      setMetrics(nextMetrics);
+      setSparkMap(nextSpark);
+    }, 2500);
+    const logsPoller = stack.createPoller(async () => {
+      const options = pollOptions.current;
+      const epoch = epochRef.current;
+      const allIds = options.installedIds.split(",").filter(Boolean);
+      const ids = ["all", "errors"].includes(options.source)
+        ? allIds : allIds.filter(id => id === options.source);
+      const results = await Promise.all(ids.map(async id => {
+        const cursor = cursors.current.get(id);
+        const res = await api.logsSince(id, cursor, cursor ? 800 : 500).catch(() => null);
+        return [id, res];
+      }));
+      const current = pollOptions.current;
+      if (disposed || !active() || epoch !== epochRef.current || !current.open ||
+          current.source !== options.source || current.installedIds !== options.installedIds) return;
 
-    const wake = () => {
-      if (!document.hidden && stack.state.activeView === "dashboard") {
-        clearTimeout(timer);
-        poll();
+      const added = [];
+      const errors = [];
+      const resetSources = new Set();
+      for (const [id, res] of results) {
+        if (!res?.ok) {
+          errors.push(id + " · " + (res?.error || "Không đọc được log."));
+          continue;
+        }
+        cursors.current.set(id, res.data.cursor);
+        if (res.data.reset) resetSources.add(id);
+        for (const raw of res.data.lines) {
+          const parsed = parseLogLine(raw);
+          added.push({ id, time: parsed.time, level: parsed.level, body: parsed.body, key: ++seq.current });
+        }
+        if (res.data.skipped) {
+          added.push({ id, time: "—", level: "warn", body: "Đã bỏ qua phần log vượt giới hạn đọc.", key: ++seq.current });
+        }
       }
+      setReadError(errors.join(" · "));
+      if (added.length || resetSources.size) {
+        setLines(old => [...old.filter(line => !resetSources.has(line.id)), ...added].slice(-800));
+      }
+    }, 2500);
+    const sync = () => {
+      const options = pollOptions.current;
+      metricsPoller.setEnabled(active() && options.hasRunningServices);
+      logsPoller.setEnabled(active() && options.open && Boolean(options.installedIds));
     };
-
-    document.addEventListener("visibilitychange", wake);
-    window.addEventListener("devtool-dashboard-show", wake);
-    poll();
+    pollers.current = { sync, metricsPoller, logsPoller, options: pollOptions.current };
+    const events = ["snekbox-view-change", "snekbox-window-visibility"];
+    for (const event of events) window.addEventListener(event, sync);
+    document.addEventListener("visibilitychange", sync);
+    sync();
     return () => {
       disposed = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", wake);
-      window.removeEventListener("devtool-dashboard-show", wake);
+      metricsPoller.setEnabled(false);
+      logsPoller.setEnabled(false);
+      for (const event of events) window.removeEventListener(event, sync);
+      document.removeEventListener("visibilitychange", sync);
+      pollers.current = null;
     };
-  }, [installedIds, open, revision]);
+  }, []);
+
+  useEffect(() => {
+    const polling = pollers.current;
+    if (!polling) return;
+    const previous = polling.options;
+    polling.options = pollOptions.current;
+    polling.sync();
+    if (!hasRunningServices && previous.hasRunningServices) {
+      samples.current = {};
+      sparkHistory.current = {};
+      setMetrics({});
+      setSparkMap({});
+    }
+    if (open && previous.open && (previous.source !== source || previous.installedIds !== installedIds)) {
+      polling.logsPoller.wake();
+    }
+  }, [installedIds, open, source, hasRunningServices]);
 
   const visibleLine = useCallback(
     (l) =>
@@ -739,6 +742,7 @@ function Dashboard({ data }) {
     if (open && well.current) {
       scrollPosRef.current = well.current.scrollTop;
     }
+    epochRef.current += 1;
     setOpen((v) => !v);
   };
 
@@ -758,7 +762,8 @@ function Dashboard({ data }) {
       lock.current = false;
       setPending(null);
       epochRef.current += 1;
-      setRevision((v) => v + 1);
+      pollers.current?.metricsPoller.wake();
+      pollers.current?.logsPoller.wake();
     }
   };
 

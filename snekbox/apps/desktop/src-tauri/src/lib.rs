@@ -2,9 +2,9 @@ pub mod desktop;
 pub mod ipc;
 
 use desktop::tray::setup_tray;
-use desktop::window::{handle_close_requested, show_main_window};
+use desktop::window::{emit_window_visibility, handle_close_requested, show_main_window};
 use snekbox_assistant::ExportedProfile;
-use snekbox_backup::{create_backup, load_backup_schedule, save_backup_schedule, BackupScheduler};
+use snekbox_backup::{load_backup_schedule, save_backup_schedule, BackupScheduler};
 use snekbox_config::{
     get_vip_status, load_registry, load_settings, load_vip_cache, RegistryData, Settings, VipCache,
 };
@@ -16,14 +16,14 @@ use snekbox_services::{
     is_service_installed, remember_processes, run_health, ServiceManager,
 };
 use snekbox_storage::{
-    append_activity, apply_https, load_sites, JobQueue, JobSpec, LayoutMode, WorkspaceLock,
+    append_activity, apply_https, load_sites, performance, JobQueue, JobSpec, LayoutMode, WorkspaceLock,
     WorkspacePaths,
 };
 use snekbox_terminal::TerminalHub;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -72,6 +72,8 @@ pub struct AppState {
     pub hosts_path: PathBuf,
     pub _lock: RwLock<Option<WorkspaceLock>>,
     pub settings: RwLock<Settings>,
+    pub settings_write: Mutex<()>,
+    pub window_visible: AtomicBool,
     pub vip_cache: RwLock<Option<VipCache>>,
     pub registry: RwLock<RegistryData>,
     pub manager: Arc<Mutex<ServiceManager>>,
@@ -83,11 +85,14 @@ pub struct AppState {
     pub terminal_hub: TerminalHub,
     pub backup_scheduler: Arc<Mutex<BackupScheduler>>,
     pub pending_profile: RwLock<Option<ExportedProfile>>,
-    pub active_deploy_cancel: RwLock<Option<CancellationToken>>,
+    pub deploy_writer: tokio::sync::Mutex<()>,
+    pub active_deploy_cancel: RwLock<Option<(String, CancellationToken)>>,
     pub active_assistant_cancel: RwLock<Option<CancellationToken>>,
     pub nasani_batch_stop: AtomicBool,
     pub nasani_batch_status: RwLock<Option<serde_json::Value>>,
     pub launch_sessions: Arc<Mutex<HashMap<String, LaunchSession>>>,
+    project_log_sites: std::sync::Mutex<Option<(u64, Instant, Arc<Vec<SiteRecord>>)>>,
+    project_log_sites_revision: AtomicU64,
 }
 
 impl AppState {
@@ -247,8 +252,25 @@ impl AppState {
         }
     }
 
-    pub fn emit_status(&self, app: &AppHandle) {
-        let _ = app.emit("status", self.build_snapshot());
+    pub fn emit_status(&self, app: &AppHandle) -> AppStateSnapshot {
+        self.project_log_sites_revision.fetch_add(1, Ordering::Relaxed);
+        let snapshot = self.build_snapshot();
+        let _ = app.emit("status", &snapshot);
+        snapshot
+    }
+
+    pub fn project_log_sites(&self, refresh: bool) -> snekbox_core::Result<Arc<Vec<SiteRecord>>> {
+        let mut cache = self.project_log_sites.lock().unwrap();
+        let revision = self.project_log_sites_revision.load(Ordering::Relaxed);
+        if let Some((saved_revision, at, sites)) = cache.as_ref() {
+            if !refresh && *saved_revision == revision && at.elapsed() < Duration::from_secs(15) {
+                return Ok(Arc::clone(sites));
+            }
+        }
+        let settings = self.settings.read().unwrap().clone();
+        let sites = Arc::new(load_sites(&self.paths, &settings)?);
+        *cache = Some((revision, Instant::now(), Arc::clone(&sites)));
+        Ok(sites)
     }
 
     pub fn refresh_health(&self) -> HealthReport {
@@ -275,7 +297,7 @@ impl AppState {
     pub async fn shutdown_and_exit(&self, app: &AppHandle) {
         self.quitting.store(true, Ordering::SeqCst);
         self.terminal_hub.close_all();
-        if let Some(tok) = self.active_deploy_cancel.write().unwrap().take() {
+        if let Some((_, tok)) = self.active_deploy_cancel.write().unwrap().take() {
             tok.cancel();
         }
         if let Some(tok) = self.active_assistant_cancel.write().unwrap().take() {
@@ -393,13 +415,24 @@ fn hosts_file_path() -> PathBuf {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let benchmark_dir = std::env::var_os("SNEKBOX_BENCHMARK_DIR").filter(|path| !path.is_empty()).map(PathBuf::from);
+    let builder = tauri::Builder::default();
+    let builder = if benchmark_dir.is_some() {
+        performance::enable();
+        builder.append_invoke_initialization_script("window.__SNEKBOX_BENCHMARK__ = true;")
+    } else {
+        builder
+    };
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(directory) = benchmark_dir {
+                ipc::telemetry::start_benchmark_report(directory);
+            }
             let handle = app.handle().clone();
             let ws_root = resolve_workspace_root();
             let bundled_root = resolve_bundled_root(&handle);
@@ -459,6 +492,8 @@ pub fn run() {
                 hosts_path: hosts_file_path(),
                 _lock: RwLock::new(lock_guard),
                 settings: RwLock::new(settings),
+                settings_write: Mutex::new(()),
+                window_visible: AtomicBool::new(false),
                 vip_cache: RwLock::new(vip_cache),
                 registry: RwLock::new(registry),
                 manager: Arc::new(Mutex::new(manager)),
@@ -470,11 +505,14 @@ pub fn run() {
                 terminal_hub: TerminalHub::new(),
                 backup_scheduler: Arc::new(Mutex::new(BackupScheduler::new())),
                 pending_profile: RwLock::new(None),
+                deploy_writer: tokio::sync::Mutex::new(()),
                 active_deploy_cancel: RwLock::new(None),
                 active_assistant_cancel: RwLock::new(None),
                 nasani_batch_stop: AtomicBool::new(false),
                 nasani_batch_status: RwLock::new(None),
                 launch_sessions: Arc::new(Mutex::new(HashMap::new())),
+                project_log_sites: std::sync::Mutex::new(None),
+                project_log_sites_revision: AtomicU64::new(0),
             };
             app.manage(state);
 
@@ -622,7 +660,7 @@ pub fn run() {
                         let proj = item.project.clone();
                         let now_iso = chrono::Utc::now().to_rfc3339();
                         if let Some(site) = sites_list.iter().find(|s| s.name == proj) {
-                            let dedupe = format!("sched-backup:{}", proj);
+                            let dedupe = format!("backup:{}", proj);
                             let (ctx, deduped) = st.job_queue.begin(JobSpec {
                                 job_type: "backup".into(),
                                 project: proj.clone(),
@@ -635,26 +673,20 @@ pub fn run() {
                                 continue;
                             }
                             let client_opt = if item.backup_type != "source" && !site.db_name.is_empty() {
-                                db_client.as_ref()
+                                db_client.clone()
                             } else {
                                 None
                             };
-                            let res = create_backup(
-                                &st.paths,
-                                site,
+                            let res = ipc::backup::run_backup_job(
+                                sched_handle.clone(),
+                                st.paths.clone(),
+                                site.clone(),
                                 client_opt,
-                                &item.backup_type,
-                                "Lịch tự động",
+                                item.backup_type.clone(),
+                                "Lịch tự động".into(),
                                 item.retention,
-                                Some(&ctx.token),
-                                |p| {
-                                    let pct = p["percent"].as_u64().unwrap_or(0) as u32;
-                                    let stage = p["stage"].as_str().unwrap_or("");
-                                    let msg = p["label"].as_str().unwrap_or("");
-                                    ctx.set_progress(pct, stage, msg);
-                                    let _ = sched_handle.emit("backup-progress", p);
-                                },
-                            );
+                                ctx.clone(),
+                            ).await;
                             if let Some(pos) = schedule.items.iter().position(|i| i.project == proj) {
                                 schedule.items[pos].last_run_at = now_iso.clone();
                                 match &res {
@@ -771,9 +803,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             handle_close_requested(window.app_handle(), event);
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_)) {
+                emit_window_visibility(window.app_handle());
+            }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             ipc::state::state,
+            ipc::state::window_visible,
+            ipc::state::save_last_view,
             ipc::state::health,
             ipc::state::reload_registry,
             ipc::state::set_settings,
@@ -785,6 +823,7 @@ pub fn run() {
             ipc::services::start_all,
             ipc::services::stop_all,
             ipc::services::logs,
+            ipc::services::logs_since,
             ipc::services::clear_logs,
             ipc::services::install,
             ipc::sites::sites,
@@ -891,6 +930,7 @@ pub fn run() {
             ipc::deploy::deploy_backups_clear,
             ipc::deploy::deploy_rollback_preview,
             ipc::deploy::deploy_rollback,
+            ipc::deploy::deploy_reconcile,
             ipc::deploy::deploy_verify_url,
             ipc::deploy::deploy_sessions,
             ipc::deploy::deploy_abort,
@@ -953,7 +993,16 @@ pub fn run() {
             ipc::devtools::apply_profile,
             ipc::devtools::check_update,
             ipc::devtools::install_update,
-        ])
+            ipc::telemetry::benchmark_view_ready,
+            ];
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                let command = invoke.message.command();
+                if !command.starts_with("benchmark_") {
+                    performance::record(|metrics| *metrics.ipc_calls.entry(command.to_owned()).or_default() += 1);
+                }
+                handler(invoke)
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running SnekBox desktop application");
 }

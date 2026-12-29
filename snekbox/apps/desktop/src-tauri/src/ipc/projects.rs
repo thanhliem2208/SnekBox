@@ -10,7 +10,7 @@ use snekbox_projects::{
     list_parents, list_sources, load_presets, open_file_at_line, open_in_editor, random_key,
     read_env_template, read_project_env, remove_preset, rename_project, reset_launch_session,
     run_composer_command, save_preset, save_workspace_prefs, scaffold_project, write_project_env,
-    ProjectPreset, WorkspacePrefs,
+    LaunchSession, ProjectPreset, WorkspacePrefs,
 };
 use snekbox_services::{
     ensure_apache_deps, get_port_conflicts, is_service_installed, prepare_certificates,
@@ -22,7 +22,7 @@ use snekbox_storage::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 fn find_site(st: &AppState, name: &str) -> Result<snekbox_core::SiteRecord, String> {
@@ -510,6 +510,28 @@ pub fn project_workspace_prefs_set(
     ))
 }
 
+fn take_workspace_retry(sessions: &mut HashMap<String, LaunchSession>, session_id: &str, site: &str) -> Option<LaunchSession> {
+    let cutoff = chrono::Utc::now() - chrono::Duration::minutes(30);
+    sessions.retain(|_, entry| chrono::DateTime::parse_from_rfc3339(&entry.created_at)
+        .is_ok_and(|created| created.with_timezone(&chrono::Utc) >= cutoff));
+    if sessions.get(session_id).is_some_and(|entry| entry.site_name == site) {
+        sessions.remove(session_id)
+    } else {
+        None
+    }
+}
+
+fn remember_workspace_failure(sessions: &mut HashMap<String, LaunchSession>, session: LaunchSession) {
+    if sessions.len() >= 32 {
+        if let Some(oldest) = sessions.values().min_by(|a, b| a.created_at.cmp(&b.created_at))
+            .map(|session| session.session_id.clone())
+        {
+            sessions.remove(&oldest);
+        }
+    }
+    sessions.insert(session.session_id.clone(), session);
+}
+
 #[tauri::command]
 pub async fn project_workspace_start(
     app: AppHandle,
@@ -555,15 +577,10 @@ pub async fn project_workspace_start(
         .get("sessionId")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let mut session = if !req_session_id.is_empty() {
-        st.launch_sessions
-            .lock()
-            .await
-            .get(req_session_id)
-            .cloned()
+    let mut session = {
+        let mut sessions = st.launch_sessions.lock().await;
+        take_workspace_retry(&mut sessions, req_session_id, name)
             .unwrap_or_else(|| create_launch_session(name))
-    } else {
-        create_launch_session(name)
     };
     session.status = "running".into();
     session.failed_step = None;
@@ -796,15 +813,15 @@ pub async fn project_workspace_start(
             "ok",
             "",
         );
-        st.emit_status(&app);
     }
 
-    st.end_busy();
     let out = serde_json::to_value(&session).unwrap_or_else(|_| json!({ "status": session.status }));
-    st.launch_sessions
-        .lock()
-        .await
-        .insert(session.session_id.clone(), session);
+    if failed {
+        let mut sessions = st.launch_sessions.lock().await;
+        remember_workspace_failure(&mut sessions, session);
+    }
+    st.end_busy();
+    st.emit_status(&app);
     Ok(IpcResponse::ok(out))
 }
 
@@ -817,40 +834,73 @@ pub async fn project_workspace_reset(
     Ok(IpcResponse::from_result(reset_launch_session(&mut guard, &session_id)))
 }
 
-#[tauri::command]
-pub fn project_logs_snapshot(st: State<'_, AppState>, name: String) -> IpcResponse<Value> {
-    let site = match find_site(&st, &name) {
-        Ok(s) => s,
-        Err(e) => return IpcResponse::err(e),
-    };
-    let files = discover_project_log_files(&st.paths, &site);
-    let cursors = create_log_cursors(&files);
-    IpcResponse::ok(json!({
-        "siteName": site.name,
-        "cursors": cursors,
-        "capturedAt": chrono::Utc::now().to_rfc3339()
-    }))
+#[cfg(test)]
+mod workspace_session_tests {
+    use super::*;
+
+    #[test]
+    fn retries_are_bounded_expire_and_belong_to_the_original_site() {
+        let mut sessions = HashMap::new();
+        let mut expired = create_launch_session("expired");
+        expired.created_at = (chrono::Utc::now() - chrono::Duration::minutes(31)).to_rfc3339();
+        let expired_id = expired.session_id.clone();
+        remember_workspace_failure(&mut sessions, expired);
+        assert!(take_workspace_retry(&mut sessions, &expired_id, "expired").is_none());
+        assert!(sessions.is_empty());
+
+        for _ in 0..100 {
+            remember_workspace_failure(&mut sessions, create_launch_session("shop"));
+        }
+        assert_eq!(sessions.len(), 32);
+        let retry_id = sessions.keys().next().unwrap().clone();
+        assert!(take_workspace_retry(&mut sessions, &retry_id, "another-shop").is_none());
+        assert_eq!(sessions.len(), 32);
+        assert!(take_workspace_retry(&mut sessions, &retry_id, "shop").is_some());
+        assert_eq!(sessions.len(), 31);
+    }
 }
 
 #[tauri::command]
-pub fn project_logs_read(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
-    let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let mode = value.get("mode").and_then(|v| v.as_str()).unwrap_or("recent");
-    let settings = st.settings.read().unwrap().clone();
-    let all_sites = load_sites(&st.paths, &settings).unwrap_or_default();
-    let Some(site) = all_sites.iter().find(|s| s.name == name) else {
-        return IpcResponse::err(format!("Không tìm thấy dự án \"{}\".", name));
-    };
-    let cursors = value
-        .get("cursors")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-    IpcResponse::from_result(analyze_project_logs(
-        &st.paths,
-        site,
-        &all_sites,
-        cursors.as_ref(),
-        mode,
-    ))
+pub async fn project_logs_snapshot(app: AppHandle, name: String) -> Result<IpcResponse<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let sites = match st.project_log_sites(true) {
+            Ok(sites) => sites,
+            Err(error) => return IpcResponse::err(error.to_string()),
+        };
+        let Some(site) = sites.iter().find(|site| site.name == name) else {
+            return IpcResponse::err(format!("Không tìm thấy dự án \"{}\".", name));
+        };
+        let files = discover_project_log_files(&st.paths, site);
+        IpcResponse::ok(json!({
+            "siteName": site.name,
+            "cursors": create_log_cursors(&files),
+            "capturedAt": chrono::Utc::now().to_rfc3339()
+        }))
+    }).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn project_logs_read(app: AppHandle, value: Value) -> Result<IpcResponse<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let mode = value.get("mode").and_then(|v| v.as_str()).unwrap_or("recent");
+        let refresh = mode != "since" || value.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+        let all_sites = match st.project_log_sites(refresh) {
+            Ok(sites) => sites,
+            Err(error) => return IpcResponse::err(error.to_string()),
+        };
+        let Some(site) = all_sites.iter().find(|s| s.name == name) else {
+            return IpcResponse::err(format!("Không tìm thấy dự án \"{}\".", name));
+        };
+        let cursors = value.get("cursors").and_then(|v| serde_json::from_value(v.clone()).ok());
+        let result = analyze_project_logs(&st.paths, site, &all_sites, cursors.as_ref(), mode);
+        if let Ok(data) = &result {
+            snekbox_storage::performance::record_project_log_payload(data);
+        }
+        IpcResponse::from_result(result)
+    }).await.map_err(|error| error.to_string())
 }
 
 #[tauri::command]

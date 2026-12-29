@@ -28,6 +28,16 @@ jobs:
         with:
           workspaces: snekbox
 
+      - name: Verify dashboard and test workspace
+        run: |
+          npm --prefix snekbox/apps/desktop/dashboard ci
+          npm run build:dashboard
+          npm test
+          npm run test:rust
+
+      - name: Check committed dashboard assets
+        run: git diff --exit-code -- snekbox/apps/desktop/ui/assets/dashboard.js snekbox/apps/desktop/ui/assets/dashboard-utilities.css
+
       - name: Build and publish release
         uses: tauri-apps/tauri-action@v0
         env:

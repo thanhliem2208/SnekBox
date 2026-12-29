@@ -4,31 +4,32 @@
   let activeTab = 'overview';
   let logMode = 'recent';
   let logCursors = null;
-  let logPollTimer = null;
   let logGroupsCache = [];
   let logUnattributedCache = [];
+  let discardedGroups = 0;
+  let logVersion = 0;
+  let detailVersion = 0;
+  let logReading = false;
+  let readPending = false;
+  let snapshotPending = false;
   let logQuery = '';
   let logLevel = 'all';
 
-  function stopLogPolling() {
-    if (logPollTimer) {
-      clearInterval(logPollTimer);
-      logPollTimer = null;
-    }
+  const logPoller = snekbox.createPoller(() => loadProjectLogs({ appendSince: true }), 2500);
+
+  function canReadLogs() {
+    return Boolean(currentDetail && activeTab === 'logs' && snekbox.state.activeView === 'project-detail');
   }
 
-  function startLogPolling() {
-    stopLogPolling();
-    if (activeTab === 'logs' && logMode === 'since' && currentDetail && snekbox.state.activeView === 'project-detail') {
-      logPollTimer = setInterval(() => {
-        if (activeTab === 'logs' && logMode === 'since' && !document.hidden && snekbox.state.activeView === 'project-detail') {
-          loadProjectLogs({ appendSince: true });
-        }
-      }, 2500);
-    }
+  function syncLogPolling() {
+    logPoller.setEnabled(canReadLogs() && !snapshotPending && logMode === 'since' && snekbox.isWindowVisible());
   }
 
   function switchTab(tab) {
+    if (tab !== activeTab) {
+      logVersion++;
+      snapshotPending = false;
+    }
     activeTab = tab;
     document.querySelectorAll('[data-pd-tab]').forEach(btn => {
       btn.classList.toggle('sub-tab--active', btn.dataset.pdTab === tab);
@@ -37,12 +38,8 @@
       const panel = document.querySelector(`#pd-panel-${key}`);
       if (panel) panel.hidden = key !== tab;
     });
-    if (tab === 'logs') {
-      loadProjectLogs({ appendSince: false });
-      startLogPolling();
-    } else {
-      stopLogPolling();
-    }
+    syncLogPolling();
+    if (tab === 'logs' && logMode === 'recent') loadProjectLogs();
   }
 
   async function openCodeLocation(filePath, line = 1) {
@@ -148,7 +145,19 @@
         map.set(g.key, { ...g });
       }
     }
-    return [...map.values()].sort((a, b) => String(b.lastSeen || '').localeCompare(String(a.lastSeen || '')));
+    const sorted = [...map.values()].sort((a, b) => String(b.lastSeen || '').localeCompare(String(a.lastSeen || '')));
+    const kept = [];
+    let bytes = 0;
+    for (const group of sorted) {
+      const size = JSON.stringify(group).length * 3;
+      if (kept.length >= 80 || bytes + size > 512 * 1024) {
+        discardedGroups++;
+        continue;
+      }
+      bytes += size;
+      kept.push(group);
+    }
+    return kept;
   }
 
   function renderProjectLogsView(meta = {}) {
@@ -165,27 +174,39 @@
     const sinceBtn = snekbox.button(
       logMode === 'since' ? '● Đang theo dõi từ bây giờ' : 'Theo dõi từ bây giờ',
       async () => {
-        if (!currentDetail) return;
-        const snap = await snekbox.invokeData(() => window.api.projectLogsSnapshot(currentDetail.site.name));
-        if (!snap) return;
+        if (!canReadLogs()) return;
+        const version = ++logVersion;
+        snapshotPending = true;
+        syncLogPolling();
+        const name = currentDetail.site.name;
+        const snap = await snekbox.invokeData(() => window.api.projectLogsSnapshot(name));
+        if (version !== logVersion || !canReadLogs()) return;
+        snapshotPending = false;
+        if (!snap) {
+          syncLogPolling();
+          return;
+        }
         logCursors = snap.cursors;
         logMode = 'since';
         logGroupsCache = [];
         logUnattributedCache = [];
+        discardedGroups = 0;
         renderProjectLogsView({ rotatedFiles: [], ignoredOtherSites: 0 });
-        startLogPolling();
+        syncLogPolling();
         snekbox.toast('Đã ghi nhớ vị trí đọc log. Sẽ chỉ hiển thị lỗi vừa phát sinh.', 'info');
       },
       false,
       logMode === 'since' ? 'primary' : ''
     );
     const recentBtn = snekbox.button('Xem lịch sử gần đây', async () => {
-      stopLogPolling();
+      logVersion++;
+      snapshotPending = false;
       logMode = 'recent';
       logCursors = null;
+      syncLogPolling();
       await loadProjectLogs({ appendSince: false });
     }, false, logMode === 'recent' ? 'primary' : 'quiet');
-    const refreshBtn = snekbox.button('↻ Làm mới', () => loadProjectLogs({ appendSince: logMode === 'since' }), false, 'quiet');
+    const refreshBtn = snekbox.button('↻ Làm mới', () => loadProjectLogs({ appendSince: logMode === 'since', refresh: true }), false, 'quiet');
     const searchInput = snekbox.makeEl('input', 'field field--compact pd-log-search');
     searchInput.type = 'search';
     searchInput.placeholder = 'Lọc lỗi, thông báo, tên file…';
@@ -222,6 +243,15 @@
     if (meta.rotatedFiles?.length) {
       metaBar.append(snekbox.makeEl('span', 'tag-badge tag-badge--accent', `Log xoay vòng: ${meta.rotatedFiles.join(', ')}`));
     }
+    if (meta.skippedFiles?.length) {
+      metaBar.append(snekbox.makeEl('span', 'tag-badge', `Đã rút gọn dòng log quá dài trong ${meta.skippedFiles.join(', ')}`));
+    }
+    if (meta.omittedEvents) {
+      metaBar.append(snekbox.makeEl('span', 'tag-badge', `Đã bỏ ${meta.omittedEvents} lỗi vượt giới hạn lượt đọc`));
+    }
+    if (discardedGroups) {
+      metaBar.append(snekbox.makeEl('span', 'tag-badge', `Đã bỏ ${discardedGroups} nhóm khỏi bộ nhớ đệm`));
+    }
 
     const listWrap = snekbox.makeEl('div', 'log-error-list');
     if (projFiltered.length) {
@@ -243,26 +273,38 @@
     body.replaceChildren(...nodes);
   }
 
-  async function loadProjectLogs({ appendSince = false } = {}) {
-    if (!currentDetail) return;
-    const res = await snekbox.invokeData(() => window.api.projectLogsRead({
-      name: currentDetail.site.name,
-      mode: logMode,
-      cursors: logMode === 'since' ? logCursors : null
-    }));
-    if (!res) return;
-    logCursors = res.nextCursors || logCursors;
-    if (appendSince && logMode === 'since') {
-      logGroupsCache = mergeGroupLists(logGroupsCache, res.projectGroups || []);
-      logUnattributedCache = mergeGroupLists(logUnattributedCache, res.unattributedGroups || []);
-    } else {
-      logGroupsCache = res.projectGroups || [];
-      logUnattributedCache = res.unattributedGroups || [];
+  async function loadProjectLogs({ appendSince = false, refresh = false } = {}) {
+    if (!canReadLogs() || snapshotPending || !snekbox.isWindowVisible()) return;
+    if (logReading) {
+      readPending = { refresh: refresh || Boolean(readPending?.refresh) };
+      return;
     }
-    renderProjectLogsView({
-      ignoredOtherSites: res.ignoredOtherSites || 0,
-      rotatedFiles: res.rotatedFiles || []
-    });
+    logReading = true;
+    const version = logVersion;
+    const name = currentDetail.site.name;
+    const mode = logMode;
+    try {
+      const response = await window.api.projectLogsRead({
+        name, mode, refresh, cursors: mode === 'since' ? logCursors : null
+      }).catch(error => ({ ok: false, error: error.message }));
+      if (version !== logVersion || !canReadLogs() || !snekbox.isWindowVisible()) return;
+      const res = await snekbox.invokeData(() => response);
+      if (!res || version !== logVersion || !canReadLogs() || !snekbox.isWindowVisible()) return;
+      logCursors = res.nextCursors || logCursors;
+      if (appendSince && !res.projectGroups?.length && !res.unattributedGroups?.length &&
+          !res.rotatedFiles?.length && !res.skippedFiles?.length && !res.ignoredOtherSites && !res.omittedEvents) return;
+      if (!appendSince) discardedGroups = 0;
+      logGroupsCache = mergeGroupLists(appendSince ? logGroupsCache : [], res.projectGroups || []);
+      logUnattributedCache = mergeGroupLists(appendSince ? logUnattributedCache : [], res.unattributedGroups || []);
+      renderProjectLogsView(res);
+    } finally {
+      logReading = false;
+      if (readPending) {
+        const { refresh: refreshPending } = readPending;
+        readPending = false;
+        loadProjectLogs({ appendSince: logMode === 'since', refresh: refreshPending });
+      }
+    }
   }
 
   function renderDetail(detail) {
@@ -357,23 +399,42 @@
   }
 
   async function open(siteName, tab = 'overview') {
+    const version = ++detailVersion;
+    logVersion++;
+    snapshotPending = false;
+    const previousDetail = currentDetail;
+    currentDetail = null;
+    syncLogPolling();
     if (snekbox.state.selectedSiteDetail !== siteName) {
-      stopLogPolling();
       logMode = 'recent';
       logCursors = null;
       logGroupsCache = [];
       logUnattributedCache = [];
+      discardedGroups = 0;
+      document.querySelector('#pd-logs-body')?.replaceChildren();
     }
     snekbox.state.selectedSiteDetail = siteName;
     snekbox.showView('project-detail');
     const detail = await snekbox.invokeData(() => window.api.projectDetail(siteName));
+    if (version !== detailVersion || snekbox.state.activeView !== 'project-detail') return;
     if (detail) renderDetail(detail);
+    else if (previousDetail?.site.name === siteName) currentDetail = previousDetail;
     switchTab(tab);
-    window.api.projectMarkOpened(siteName).catch(() => {});
+    if (detail) window.api.projectMarkOpened(siteName).catch(() => {});
   }
 
   function init() {
-    document.querySelector('#pd-back-btn')?.addEventListener('click', () => { stopLogPolling(); snekbox.showView('sites'); });
+    document.querySelector('#pd-back-btn')?.addEventListener('click', () => snekbox.showView('sites'));
+    window.addEventListener('snekbox-view-change', () => {
+      if (snekbox.state.activeView !== 'project-detail') {
+        detailVersion++;
+        logVersion++;
+        snapshotPending = false;
+      }
+      syncLogPolling();
+    });
+    window.addEventListener('snekbox-window-visibility', syncLogPolling);
+    document.addEventListener('visibilitychange', syncLogPolling);
     document.querySelector('#pd-start-work')?.addEventListener('click', () => {
       if (currentDetail) snekbox.modules.projects?.openWorkspaceLaunch(currentDetail.site.name);
     });

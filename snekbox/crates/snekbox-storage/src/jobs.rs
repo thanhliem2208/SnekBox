@@ -1,12 +1,47 @@
 use crate::atomic::write_json_atomic;
+use crate::performance::{record, JobCpuSample};
 use chrono::Utc;
-use snekbox_core::{sanitize_secret_text, JobProgress, JobRecord, SnekBoxError, Result};
+use snekbox_core::{sanitize_secret_text, JobProgress, JobRecord, JobSummary, SnekBoxError, Result};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+const HISTORY_LIMIT: usize = 150;
+const SUMMARY_LIMIT: usize = 50;
+const PROGRESS_EVENT_INTERVAL: Duration = Duration::from_millis(250);
+const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(2);
+const LOG_LINES_LIMIT: usize = 300;
+const LOG_BYTES_LIMIT: usize = 64 * 1024;
+
+fn is_active(job: &JobRecord) -> bool {
+    matches!(job.status.as_str(), "running" | "queued")
+}
+
+fn limit_message(mut message: String, bytes: usize) -> String {
+    if message.len() > bytes {
+        let mut boundary = bytes;
+        while !message.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        message.truncate(boundary);
+    }
+    message
+}
+
+fn push_log(job: &mut JobRecord, line: String) {
+    job.logs.push(limit_message(line, 4096));
+    let mut bytes = 0;
+    let keep = job.logs.iter().rev().take(LOG_LINES_LIMIT).take_while(|line| {
+        bytes += line.len();
+        bytes <= LOG_BYTES_LIMIT
+    }).count();
+    job.logs.drain(..job.logs.len() - keep);
+}
 
 #[derive(Debug, Clone)]
 pub struct JobSpec {
@@ -38,51 +73,126 @@ impl JobContext {
     }
 }
 
+#[derive(Default)]
+struct JobQueueState {
+    jobs: Vec<JobRecord>,
+    tokens: HashMap<String, CancellationToken>,
+    dedupe: HashMap<String, String>,
+    last_save: Option<Instant>,
+    last_event: Option<Instant>,
+    progress_dirty: bool,
+    event_scheduled: bool,
+}
+
+impl JobQueueState {
+    fn trim_history(&mut self) {
+        let active = self.jobs.iter().filter(|job| is_active(job)).count();
+        let mut remaining = HISTORY_LIMIT.saturating_sub(active);
+        self.jobs.retain(|job| {
+            if is_active(job) {
+                return true;
+            }
+            if remaining == 0 {
+                return false;
+            }
+            remaining -= 1;
+            true
+        });
+    }
+
+    fn summaries(&self, limit: usize) -> Vec<JobSummary> {
+        self.jobs.iter().filter(|job| is_active(job))
+            .chain(self.jobs.iter().filter(|job| !is_active(job)))
+            .take(limit).map(JobSummary::from).collect()
+    }
+}
+
+type JobUpdateCallback = Arc<dyn Fn(Vec<JobSummary>) + Send + Sync>;
+
 struct JobQueueInner {
     file: PathBuf,
-    jobs: Mutex<Vec<JobRecord>>,
-    tokens: Mutex<HashMap<String, CancellationToken>>,
-    dedupe: Mutex<HashMap<String, String>>,
-    on_update: Mutex<Option<Arc<dyn Fn(Vec<JobRecord>) + Send + Sync>>>,
+    state: Mutex<JobQueueState>,
+    event_lock: Mutex<()>,
+    on_update: Mutex<Option<JobUpdateCallback>>,
 }
 
 impl JobQueueInner {
-    fn persist_and_notify(&self) {
-        let snapshot = {
-            let guard = self.jobs.lock().unwrap();
-            let _ = write_json_atomic(&self.file, &*guard, false);
-            guard.iter().take(50).cloned().collect::<Vec<_>>()
-        };
-        let cb = self.on_update.lock().unwrap().clone();
-        if let Some(callback) = cb {
-            callback(snapshot);
-        }
+    fn persist(&self, state: &mut JobQueueState) -> Result<()> {
+        state.last_save = Some(Instant::now());
+        write_json_atomic(&self.file, &state.jobs, false)?;
+        record(|metrics| metrics.job_writes += 1);
+        Ok(())
     }
 
-    fn update_progress(&self, id: &str, percent: u32, stage: &str, message: &str) {
+    fn notify(self: &Arc<Self>, force: bool, from_timer: bool) {
+        let _cpu = JobCpuSample::start();
+        let Some(callback) = self.on_update.lock().unwrap().clone() else { return };
+        let _event = self.event_lock.lock().unwrap();
+        let snapshot = {
+            let mut state = self.state.lock().unwrap();
+            if from_timer {
+                state.event_scheduled = false;
+            }
+            if !force {
+                if !state.progress_dirty {
+                    return;
+                }
+                let delay = state.last_event.map_or(Duration::ZERO, |at| {
+                    PROGRESS_EVENT_INTERVAL.saturating_sub(at.elapsed())
+                });
+                if !delay.is_zero() {
+                    if !state.event_scheduled {
+                        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                            state.event_scheduled = true;
+                            let queue = Arc::downgrade(self);
+                            runtime.spawn(async move {
+                                tokio::time::sleep(delay).await;
+                                if let Some(queue) = queue.upgrade() {
+                                    queue.notify(false, true);
+                                }
+                            });
+                        }
+                    }
+                    return;
+                }
+            }
+            state.progress_dirty = false;
+            state.last_event = Some(Instant::now());
+            state.summaries(SUMMARY_LIMIT)
+        };
+        callback(snapshot);
+        record(|metrics| metrics.job_events += 1);
+    }
+
+    fn update_progress(self: &Arc<Self>, id: &str, percent: u32, stage: &str, message: &str) {
         {
-            let mut guard = self.jobs.lock().unwrap();
-            if let Some(job) = guard.iter_mut().find(|j| j.id == id) {
-                job.progress = JobProgress {
-                    percent: percent.min(100),
-                    stage: stage.to_string(),
-                    message: sanitize_secret_text(message),
-                };
+            let _cpu = JobCpuSample::start();
+            record(|metrics| metrics.job_progress_calls += 1);
+            let mut state = self.state.lock().unwrap();
+            let Some(job) = state.jobs.iter_mut().find(|job| job.id == id && is_active(job)) else {
+                return;
+            };
+            let percent = percent.min(100);
+            let message = limit_message(sanitize_secret_text(message), 4096);
+            if job.progress.percent == percent && job.progress.stage == stage && job.progress.message == message {
+                return;
+            }
+            job.progress = JobProgress { percent, stage: stage.to_owned(), message };
+            state.progress_dirty = true;
+            if state.last_save.is_none_or(|at| at.elapsed() >= PROGRESS_SAVE_INTERVAL) {
+                let _ = self.persist(&mut state);
             }
         }
-        self.persist_and_notify();
+        self.notify(false, false);
     }
 
     fn append_log(&self, id: &str, line: &str) {
+        let _cpu = JobCpuSample::start();
         let stamp = Utc::now().format("%H:%M:%S");
         let cleaned = format!("[{}] {}", stamp, sanitize_secret_text(line));
-        let mut guard = self.jobs.lock().unwrap();
-        if let Some(job) = guard.iter_mut().find(|j| j.id == id) {
-            job.logs.push(cleaned);
-            if job.logs.len() > 300 {
-                let drop_count = job.logs.len() - 300;
-                job.logs.drain(0..drop_count);
-            }
+        let mut state = self.state.lock().unwrap();
+        if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id && is_active(job)) {
+            push_log(job, cleaned);
         }
     }
 }
@@ -98,9 +208,8 @@ impl JobQueue {
         Self {
             inner: Arc::new(JobQueueInner {
                 file,
-                jobs: Mutex::new(initial),
-                tokens: Mutex::new(HashMap::new()),
-                dedupe: Mutex::new(HashMap::new()),
+                state: Mutex::new(JobQueueState { jobs: initial, ..JobQueueState::default() }),
+                event_lock: Mutex::new(()),
                 on_update: Mutex::new(None),
             }),
         }
@@ -108,17 +217,17 @@ impl JobQueue {
 
     pub fn set_update_callback<F>(&self, cb: F)
     where
-        F: Fn(Vec<JobRecord>) + Send + Sync + 'static,
+        F: Fn(Vec<JobSummary>) + Send + Sync + 'static,
     {
         *self.inner.on_update.lock().unwrap() = Some(Arc::new(cb));
     }
 
     pub fn begin(&self, spec: JobSpec) -> (JobContext, bool) {
+        let cpu = JobCpuSample::start();
+        let mut state = self.inner.state.lock().unwrap();
         if !spec.dedupe_key.is_empty() {
-            let dedupe = self.inner.dedupe.lock().unwrap();
-            if let Some(existing_id) = dedupe.get(&spec.dedupe_key) {
-                let tokens = self.inner.tokens.lock().unwrap();
-                if let Some(tok) = tokens.get(existing_id) {
+            if let Some(existing_id) = state.dedupe.get(&spec.dedupe_key) {
+                if let Some(tok) = state.tokens.get(existing_id) {
                     return (
                         JobContext {
                             job_id: existing_id.clone(),
@@ -152,28 +261,21 @@ impl JobQueue {
             result_summary: None,
             started_at: Some(now_iso),
             finished_at: None,
+            cancel_requested_at: None,
             error: None,
             logs: Vec::new(),
         };
 
-        {
-            let mut jobs = self.inner.jobs.lock().unwrap();
-            jobs.insert(0, record);
-            jobs.truncate(150);
-        }
-        self.inner
-            .tokens
-            .lock()
-            .unwrap()
-            .insert(job_id.clone(), token.clone());
+        state.jobs.insert(0, record);
+        state.trim_history();
+        state.tokens.insert(job_id.clone(), token.clone());
         if !spec.dedupe_key.is_empty() {
-            self.inner
-                .dedupe
-                .lock()
-                .unwrap()
-                .insert(spec.dedupe_key, job_id.clone());
+            state.dedupe.insert(spec.dedupe_key, job_id.clone());
         }
-        self.inner.persist_and_notify();
+        let _ = self.inner.persist(&mut state);
+        drop(state);
+        drop(cpu);
+        self.inner.notify(true, false);
 
         (
             JobContext {
@@ -185,70 +287,69 @@ impl JobQueue {
         )
     }
 
-    pub fn finish_ok(&self, job_id: &str, dedupe_key: &str) {
-        self.cleanup_token(job_id, dedupe_key);
-        {
-            let mut jobs = self.inner.jobs.lock().unwrap();
-            if let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) {
-                job.status = "completed".to_string();
-                job.progress.percent = 100;
-                job.finished_at = Some(Utc::now().to_rfc3339());
-            }
-        }
-        self.inner.persist_and_notify();
+    pub fn finish_ok(&self, job_id: &str, _dedupe_key: &str) {
+        self.finish(job_id, |job| {
+            job.status = "completed".into();
+            job.progress.percent = 100;
+        });
     }
 
-    pub fn finish_err(&self, job_id: &str, dedupe_key: &str, error: &str, cancelled: bool) {
-        self.cleanup_token(job_id, dedupe_key);
-        let safe_err = sanitize_secret_text(error);
-        {
-            let mut jobs = self.inner.jobs.lock().unwrap();
-            if let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) {
-                job.status = if cancelled { "cancelled" } else { "failed" }.to_string();
-                job.finished_at = Some(Utc::now().to_rfc3339());
-                job.error = Some(safe_err.clone());
-                job.requires_confirm_to_retry = job.job_type == "deploy" && !cancelled;
-                job.logs.push(safe_err);
-            }
-        }
-        self.inner.persist_and_notify();
+    pub fn finish_err(&self, job_id: &str, _dedupe_key: &str, error: &str, cancelled: bool) {
+        self.finish(job_id, |job| {
+            let safe_err = limit_message(sanitize_secret_text(error), 4096);
+            job.status = if cancelled { "cancelled" } else { "failed" }.into();
+            job.error = Some(safe_err.clone());
+            job.requires_confirm_to_retry = job.job_type == "deploy" && !cancelled;
+            push_log(job, safe_err);
+        });
     }
 
-    fn cleanup_token(&self, job_id: &str, dedupe_key: &str) {
-        self.inner.tokens.lock().unwrap().remove(job_id);
-        if !dedupe_key.is_empty() {
-            let mut dedupe = self.inner.dedupe.lock().unwrap();
-            if dedupe.get(dedupe_key).map(|s| s.as_str()) == Some(job_id) {
-                dedupe.remove(dedupe_key);
-            }
+    fn finish(&self, job_id: &str, update: impl FnOnce(&mut JobRecord)) {
+        let cpu = JobCpuSample::start();
+        let mut state = self.inner.state.lock().unwrap();
+        let Some(job) = state.jobs.iter_mut().find(|job| job.id == job_id && is_active(job)) else {
+            return;
+        };
+        update(job);
+        job.finished_at = Some(Utc::now().to_rfc3339());
+        let dedupe_key = job.dedupe_key.clone();
+        state.tokens.remove(job_id);
+        if state.dedupe.get(&dedupe_key).map(String::as_str) == Some(job_id) {
+            state.dedupe.remove(&dedupe_key);
         }
+        state.trim_history();
+        let _ = self.inner.persist(&mut state);
+        drop(state);
+        drop(cpu);
+        self.inner.notify(true, false);
     }
 
     pub fn has_running(&self) -> bool {
-        self.inner
-            .jobs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|j| j.status == "running" || j.status == "queued")
+        self.inner.state.lock().unwrap().jobs.iter().any(is_active)
     }
 
     pub fn list(&self, limit: usize) -> Vec<JobRecord> {
         self.inner
-            .jobs
+            .state
             .lock()
             .unwrap()
+            .jobs
             .iter()
             .take(limit)
             .cloned()
             .collect()
     }
 
+    pub fn summaries(&self, limit: usize) -> Vec<JobSummary> {
+        self.inner.state.lock().unwrap().summaries(limit)
+    }
+
     pub fn get_logs(&self, id: &str) -> Vec<String> {
         self.inner
-            .jobs
+            .state
             .lock()
             .unwrap()
+            .jobs
             .iter()
             .find(|j| j.id == id)
             .map(|j| j.logs.clone())
@@ -256,49 +357,57 @@ impl JobQueue {
     }
 
     pub fn cancel(&self, id: &str) -> Result<bool> {
-        let cancellable = {
-            let jobs = self.inner.jobs.lock().unwrap();
-            let Some(job) = jobs.iter().find(|j| j.id == id) else {
-                return Err(SnekBoxError::NotFound("Không tìm thấy tác vụ.".into()));
-            };
-            if job.status != "running" && job.status != "queued" {
-                return Ok(false);
-            }
-            job.cancellable
+        let cpu = JobCpuSample::start();
+        let mut state = self.inner.state.lock().unwrap();
+        let token = state.tokens.get(id).cloned();
+        let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) else {
+            return Err(SnekBoxError::NotFound("Không tìm thấy tác vụ.".into()));
         };
-        if !cancellable {
+        if !is_active(job) {
+            return Ok(false);
+        }
+        if !job.cancellable {
             return Err(SnekBoxError::Conflict(
                 "Tác vụ này không thể hủy khi đang ghi dữ liệu.".into(),
             ));
         }
-        if let Some(tok) = self.inner.tokens.lock().unwrap().get(id).cloned() {
-            tok.cancel();
+        let Some(token) = token else { return Ok(false) };
+        if job.cancel_requested_at.is_some() {
             return Ok(true);
         }
-        Ok(false)
+        job.cancel_requested_at = Some(Utc::now().to_rfc3339());
+        token.cancel();
+        let _ = self.inner.persist(&mut state);
+        drop(state);
+        drop(cpu);
+        self.inner.notify(true, false);
+        Ok(true)
     }
 
-    pub fn clear_finished(&self) -> Result<Vec<JobRecord>> {
+    pub fn clear_finished(&self) -> Result<Vec<JobSummary>> {
         let snapshot = {
-            let mut jobs = self.inner.jobs.lock().unwrap();
-            jobs.retain(|j| j.status == "running" || j.status == "queued");
-            let _ = write_json_atomic(&self.inner.file, &*jobs, false);
-            jobs.clone()
+            let _cpu = JobCpuSample::start();
+            let mut state = self.inner.state.lock().unwrap();
+            let active: Vec<_> = state.jobs.iter().filter(|job| is_active(job)).collect();
+            write_json_atomic(&self.inner.file, &active, false)?;
+            record(|metrics| metrics.job_writes += 1);
+            state.last_save = Some(Instant::now());
+            state.jobs.retain(is_active);
+            state.summaries(SUMMARY_LIMIT)
         };
-        self.inner.persist_and_notify();
+        self.inner.notify(true, false);
         Ok(snapshot)
     }
 }
 
+fn read_jobs(file: &Path) -> Vec<JobRecord> {
+    File::open(file).ok()
+        .and_then(|file| serde_json::from_reader(BufReader::new(file)).ok())
+        .unwrap_or_default()
+}
+
 pub fn list_jobs(file: &Path, limit: usize) -> Vec<JobRecord> {
-    if !file.exists() {
-        return Vec::new();
-    }
-    let items: Vec<JobRecord> = fs::read_to_string(file)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    items.into_iter().take(limit).collect()
+    read_jobs(file).into_iter().take(limit).collect()
 }
 
 pub fn get_job_logs(file: &Path, id: &str) -> Vec<String> {
@@ -313,13 +422,10 @@ pub fn mark_interrupted_on_startup(file: &Path) -> Result<Vec<JobRecord>> {
     if !file.exists() {
         return Ok(Vec::new());
     }
-    let mut items: Vec<JobRecord> = fs::read_to_string(file)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut items = read_jobs(file);
     let mut changed = false;
     for job in &mut items {
-        if job.status == "running" || job.status == "queued" {
+        if is_active(job) {
             job.status = "interrupted".to_string();
             job.requires_confirm_to_retry = true;
             job.error = Some("Ứng dụng đã đóng khi tác vụ chưa hoàn tất.".into());
@@ -339,4 +445,85 @@ pub fn clear_finished_jobs(file: &Path) -> Result<Vec<JobRecord>> {
         .collect();
     write_json_atomic(file, &remaining, false)?;
     Ok(remaining)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(key: &str) -> JobSpec {
+        JobSpec {
+            job_type: "backup".into(),
+            project: key.into(),
+            label: key.into(),
+            dedupe_key: key.into(),
+            cancellable: true,
+        }
+    }
+
+    #[test]
+    fn progress_stays_current_in_memory_and_checkpoints_are_batched() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jobs.json");
+        let queue = JobQueue::open(file.clone());
+        let (job, _) = queue.begin(spec("shop"));
+        queue.inner.state.lock().unwrap().last_save = Instant::now().checked_add(Duration::from_secs(60));
+        for step in 1..=1000 {
+            job.set_progress(step / 20, "source", "Nén tệp");
+        }
+        assert_eq!(queue.summaries(1)[0].progress.percent, 50);
+        assert_eq!(list_jobs(&file, 1)[0].progress.percent, 0);
+        queue.inner.state.lock().unwrap().last_save = Instant::now().checked_sub(PROGRESS_SAVE_INTERVAL);
+        job.set_progress(75, "verify", "Kiểm tra");
+        assert_eq!(list_jobs(&file, 1)[0].progress.percent, 75);
+
+        job.log("Đã nén dữ liệu");
+        assert!(queue.cancel(&job.job_id).unwrap());
+        assert!(job.is_cancelled());
+        assert!(list_jobs(&file, 1)[0].cancel_requested_at.is_some());
+        queue.finish_err(&job.job_id, "shop", "Đã hủy", true);
+        job.set_progress(99, "late", "");
+        assert_eq!(list_jobs(&file, 1)[0].status, "cancelled");
+        assert_eq!(queue.summaries(1)[0].progress.percent, 75);
+        assert!(queue.get_logs(&job.job_id)[0].contains("Đã nén dữ liệu"));
+        assert!(serde_json::to_value(queue.summaries(1)).unwrap()[0].get("logs").is_none());
+    }
+
+    #[test]
+    fn concurrent_begins_register_only_one_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = JobQueue::open(dir.path().join("jobs.json"));
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8).map(|_| {
+            let queue = queue.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                queue.begin(spec("shop"))
+            })
+        }).collect();
+        assert_eq!(handles.into_iter().map(|handle| handle.join().unwrap()).filter(|(_, duplicate)| !*duplicate).count(), 1);
+        assert_eq!(queue.list(10).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn last_progress_update_is_sent_after_a_burst() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = JobQueue::open(dir.path().join("jobs.json"));
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        queue.set_update_callback(move |jobs| { let _ = sender.send(jobs); });
+        let (job, _) = queue.begin(spec("shop"));
+        assert_eq!(events.recv().await.unwrap()[0].progress.percent, 0);
+        job.set_progress(50, "source", "Nén tệp");
+        job.set_progress(80, "verify", "Kiểm tra");
+        let percent = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let snapshot = events.recv().await.unwrap();
+                if snapshot[0].progress.percent == 80 {
+                    return snapshot[0].progress.percent;
+                }
+            }
+        }).await.unwrap();
+        assert_eq!(percent, 80);
+    }
 }

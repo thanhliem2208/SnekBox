@@ -1,9 +1,11 @@
-use snekbox_core::{SnekBoxError, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use snekbox_core::{Result, SnekBoxError};
+use std::path::Path;
 use std::sync::OnceLock;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,7 +20,10 @@ pub fn parse_list_output(raw: &str) -> Vec<FtpEntry> {
     static UNIX_RE: OnceLock<Regex> = OnceLock::new();
     static WIN_RE: OnceLock<Regex> = OnceLock::new();
     let unix_re = UNIX_RE.get_or_init(|| {
-        Regex::new(r"^([dlrwxstST-]{10})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$").unwrap()
+        Regex::new(
+            r"^([dlrwxstST-]{10})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$",
+        )
+        .unwrap()
     });
     let win_re = WIN_RE.get_or_init(|| {
         Regex::new(r"^(\d{2}-\d{2}-\d{2,4}\s+\d{2}:\d{2}(?:AM|PM)?)\s+(<DIR>|\d+)\s+(.+)$").unwrap()
@@ -64,9 +69,11 @@ pub fn parse_list_output(raw: &str) -> Vec<FtpEntry> {
         }
     }
     entries.sort_by(|a, b| {
-        b.is_directory
-            .cmp(&a.is_directory)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        b.is_directory.cmp(&a.is_directory).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
     entries
 }
@@ -79,16 +86,19 @@ pub struct FtpClient {
 impl FtpClient {
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
         let addr = format!("{}:{}", host.trim(), port);
-        let stream = TcpStream::connect(&addr)
-            .await
-            .map_err(|e| SnekBoxError::Service(format!("Không kết nối được FTP {}: {}", addr, e)))?;
+        let stream = TcpStream::connect(&addr).await.map_err(|e| {
+            SnekBoxError::Service(format!("Không kết nối được FTP {}: {}", addr, e))
+        })?;
         let mut client = Self {
             reader: BufReader::new(stream),
             host: host.trim().to_string(),
         };
         let (code, msg) = client.read_reply().await?;
-        if code >= 400 {
-            return Err(SnekBoxError::Service(format!("FTP lỗi chào: {} {}", code, msg)));
+        if code != 220 {
+            return Err(SnekBoxError::Service(format!(
+                "FTP lỗi chào: {} {}",
+                code, msg
+            )));
         }
         Ok(client)
     }
@@ -97,14 +107,19 @@ impl FtpClient {
         let mut first = String::new();
         let n = self.reader.read_line(&mut first).await?;
         if n == 0 {
-            return Err(SnekBoxError::Service("Kết nối FTP đã đóng đột ngột.".into()));
+            return Err(SnekBoxError::Service(
+                "Kết nối FTP đã đóng đột ngột.".into(),
+            ));
         }
         let code = first
             .get(0..3)
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(0);
         let mut full = first.clone();
-        if first.len() >= 4 && &first[3..4] == "-" {
+        if !(100..600).contains(&code) {
+            return Err(SnekBoxError::Service("Phản hồi FTP không hợp lệ.".into()));
+        }
+        if first.as_bytes().get(3) == Some(&b'-') {
             let end_prefix = format!("{:03} ", code);
             loop {
                 let mut line = String::new();
@@ -122,66 +137,98 @@ impl FtpClient {
     }
 
     async fn send_cmd(&mut self, cmd: &str) -> Result<(u16, String)> {
+        if cmd.chars().any(char::is_control) {
+            return Err(SnekBoxError::Validation(
+                "Tham số FTP chứa ký tự điều khiển.".into(),
+            ));
+        }
         let line = format!("{}\r\n", cmd);
         self.reader.get_mut().write_all(line.as_bytes()).await?;
         self.read_reply().await
     }
 
     pub async fn login(&mut self, user: &str, pass: &str) -> Result<()> {
-        let (code, msg) = self.send_cmd(&format!("USER {}", user)).await?;
-        if code == 331 {
-            let (p_code, p_msg) = self.send_cmd(&format!("PASS {}", pass)).await?;
-            if p_code >= 400 {
-                return Err(SnekBoxError::Service(format!(
-                    "Đăng nhập FTP thất bại ({}): {}",
-                    p_code, p_msg
-                )));
-            }
-        } else if code >= 400 {
+        let (code, _) = self.send_cmd(&format!("USER {}", user)).await?;
+        let code = if code == 331 {
+            self.send_cmd(&format!("PASS {}", pass)).await?.0
+        } else {
+            code
+        };
+        if code != 230 {
             return Err(SnekBoxError::Service(format!(
-                "Đăng nhập FTP thất bại ({}): {}",
-                code, msg
+                "Đăng nhập FTP thất bại ({code})."
             )));
         }
-        let _ = self.send_cmd("TYPE I").await?;
+        let (code, _) = self.send_cmd("TYPE I").await?;
+        if code != 200 {
+            return Err(SnekBoxError::Service(
+                "Host không chấp nhận truyền tệp FTP nhị phân.".into(),
+            ));
+        }
         Ok(())
     }
 
     async fn open_pasv(&mut self) -> Result<TcpStream> {
         let (code, msg) = self.send_cmd("PASV").await?;
         if code != 227 {
-            return Err(SnekBoxError::Service(format!("FTP PASV lỗi: {} {}", code, msg)));
+            return Err(SnekBoxError::Service(format!(
+                "FTP PASV lỗi: {} {}",
+                code, msg
+            )));
         }
         static PASV_RE: OnceLock<Regex> = OnceLock::new();
-        let re = PASV_RE.get_or_init(|| Regex::new(r"\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)").unwrap());
+        let re =
+            PASV_RE.get_or_init(|| Regex::new(r"\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)").unwrap());
         let caps = re
             .captures(&msg)
             .ok_or_else(|| SnekBoxError::Service("Không phân tích được phản hồi PASV.".into()))?;
-        let p1 = caps[5].parse::<u16>().unwrap_or(0);
-        let p2 = caps[6].parse::<u16>().unwrap_or(0);
-        let port = p1 * 256 + p2;
+        let bad_port = |_| SnekBoxError::Service("Cổng PASV không hợp lệ.".into());
+        let p1 = caps[5].parse::<u8>().map_err(bad_port)?;
+        let p2 = caps[6].parse::<u8>().map_err(bad_port)?;
+        let port = u16::from_be_bytes([p1, p2]);
         let ip = format!("{}.{}.{}.{}", &caps[1], &caps[2], &caps[3], &caps[4]);
         let target = if ip == "0.0.0.0" || ip.starts_with("127.") {
             format!("{}:{}", self.host, port)
         } else {
             format!("{}:{}", ip, port)
         };
-        TcpStream::connect(&target)
-            .await
-            .map_err(|e| SnekBoxError::Service(format!("Lỗi mở kênh dữ liệu FTP {}: {}", target, e)))
+        TcpStream::connect(&target).await.map_err(|e| {
+            SnekBoxError::Service(format!("Lỗi mở kênh dữ liệu FTP {}: {}", target, e))
+        })
     }
 
     pub async fn list(&mut self, dir: &str) -> Result<Vec<FtpEntry>> {
+        let raw = self.list_raw(dir, None).await?;
+        Ok(parse_list_output(&String::from_utf8_lossy(&raw)))
+    }
+
+    async fn list_raw(&mut self, args: &str, limit: Option<u64>) -> Result<Vec<u8>> {
         let mut data = self.open_pasv().await?;
-        let (code, msg) = self.send_cmd(&format!("LIST {}", dir)).await?;
+        let (code, msg) = self.send_cmd(&format!("LIST {}", args)).await?;
         if code >= 400 {
             return Err(SnekBoxError::Service(format!("LIST lỗi: {} {}", code, msg)));
         }
         let mut raw = Vec::new();
-        data.read_to_end(&mut raw).await?;
+        if let Some(limit) = limit {
+            (&mut data).take(limit + 1).read_to_end(&mut raw).await?;
+            tokio::io::copy(&mut data, &mut tokio::io::sink()).await?;
+        } else {
+            data.read_to_end(&mut raw).await?;
+        }
         drop(data);
-        let _ = self.read_reply().await?;
-        Ok(parse_list_output(&String::from_utf8_lossy(&raw)))
+        let (done_code, done_msg) = self.read_reply().await?;
+        if !(200..300).contains(&done_code) {
+            return Err(SnekBoxError::Service(format!(
+                "LIST: {} {}",
+                done_code, done_msg
+            )));
+        }
+        if limit.is_some_and(|limit| raw.len() as u64 > limit) {
+            return Err(SnekBoxError::Service(
+                "Danh sách FTP vượt giới hạn xác nhận bản sao.".into(),
+            ));
+        }
+        Ok(raw)
     }
 
     pub async fn size(&mut self, remote_path: &str) -> Result<Option<u64>> {
@@ -198,33 +245,62 @@ impl FtpClient {
     }
 
     pub async fn download_bytes(&mut self, remote_path: &str) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.download_to(remote_path, &mut bytes).await?;
+        Ok(bytes)
+    }
+
+    async fn download_to(
+        &mut self,
+        remote_path: &str,
+        mut output: impl AsyncWrite + Unpin,
+    ) -> Result<()> {
         let mut data = self.open_pasv().await?;
         let (code, msg) = self.send_cmd(&format!("RETR {}", remote_path)).await?;
-        if code >= 400 {
+        if !matches!(code, 125 | 150) {
+            drop(data);
+            if code == 550 && missing_file_reply(&msg) {
+                return Err(SnekBoxError::NotFound(remote_path.to_owned()));
+            }
             return Err(SnekBoxError::Service(format!("RETR lỗi: {} {}", code, msg)));
         }
-        let mut buf = Vec::new();
-        data.read_to_end(&mut buf).await?;
+        let copied = tokio::io::copy(&mut data, &mut output).await;
         drop(data);
         let (done_code, done_msg) = self.read_reply().await?;
-        if done_code >= 400 {
-            return Err(SnekBoxError::Service(format!("RETR kết thúc lỗi: {} {}", done_code, done_msg)));
+        copied?;
+        if !matches!(done_code, 226 | 250) {
+            return Err(SnekBoxError::Service(format!(
+                "RETR kết thúc lỗi: {} {}",
+                done_code, done_msg
+            )));
         }
-        Ok(buf)
+        output.flush().await?;
+        Ok(())
     }
 
     pub async fn upload_bytes(&mut self, remote_path: &str, bytes: &[u8]) -> Result<()> {
+        self.upload_reader(remote_path, bytes).await
+    }
+
+    async fn upload_reader(
+        &mut self,
+        remote_path: &str,
+        mut source: impl AsyncRead + Unpin,
+    ) -> Result<()> {
         let mut data = self.open_pasv().await?;
         let (code, msg) = self.send_cmd(&format!("STOR {}", remote_path)).await?;
-        if code >= 400 {
+        if !matches!(code, 125 | 150) {
             return Err(SnekBoxError::Service(format!("STOR lỗi: {} {}", code, msg)));
         }
-        data.write_all(bytes).await?;
+        tokio::io::copy(&mut source, &mut data).await?;
         data.shutdown().await?;
         drop(data);
         let (done_code, done_msg) = self.read_reply().await?;
-        if done_code >= 400 {
-            return Err(SnekBoxError::Service(format!("STOR kết thúc lỗi: {} {}", done_code, done_msg)));
+        if !matches!(done_code, 226 | 250) {
+            return Err(SnekBoxError::Service(format!(
+                "STOR kết thúc lỗi: {} {}",
+                done_code, done_msg
+            )));
         }
         Ok(())
     }
@@ -236,7 +312,11 @@ impl FtpClient {
 
     pub async fn mkdir_p(&mut self, remote_dir: &str) -> Result<()> {
         let mut acc = String::new();
-        for seg in remote_dir.replace('\\', "/").split('/').filter(|s| !s.is_empty()) {
+        for seg in remote_dir
+            .replace('\\', "/")
+            .split('/')
+            .filter(|s| !s.is_empty())
+        {
             acc.push('/');
             acc.push_str(seg);
             let _ = self.mkdir(&acc).await;
@@ -265,9 +345,34 @@ impl FtpClient {
     }
 }
 
+pub(crate) fn missing_file_reply(message: &str) -> bool {
+    let line = message.trim().lines().last().unwrap_or_default();
+    let message = line
+        .strip_prefix("550 ")
+        .unwrap_or(line)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    message.ends_with("no such file")
+        || message.ends_with("no such file or directory")
+        || message.ends_with("cannot find the file specified")
+        || message.ends_with("file not found")
+        || message.ends_with("not found") && message.starts_with("file ")
+}
+
 pub enum RemoteClient {
     Ftp(FtpClient),
     Sftp(crate::sftp::SftpClient),
+}
+
+pub(crate) fn normalize_protocol(protocol: &str) -> Result<&'static str> {
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "ftp" => Ok("ftp"),
+        "sftp" => Ok("sftp"),
+        "ftps" => Err(SnekBoxError::Validation("FTPS chưa được hỗ trợ.".into())),
+        _ => Err(SnekBoxError::Validation(
+            "Giao thức deploy không hợp lệ.".into(),
+        )),
+    }
 }
 
 impl RemoteClient {
@@ -278,11 +383,15 @@ impl RemoteClient {
         user: &str,
         pass: &str,
     ) -> Result<Self> {
-        if protocol.eq_ignore_ascii_case("sftp") {
+        if normalize_protocol(protocol)? == "sftp" {
             let eff_port = if port == 0 { 22 } else { port };
             let sftp = crate::sftp::SftpClient::new(host, eff_port, user, pass)?;
-            sftp.connect()?;
-            Ok(Self::Sftp(sftp))
+            tokio::task::spawn_blocking(move || {
+                sftp.connect()?;
+                Ok(Self::Sftp(sftp))
+            })
+            .await
+            .map_err(|error| SnekBoxError::Process(error.to_string()))?
         } else {
             let eff_port = if port == 0 { 21 } else { port };
             let mut ftp = FtpClient::connect(host, eff_port).await?;
@@ -312,6 +421,74 @@ impl RemoteClient {
         }
     }
 
+    pub async fn upload_file(&mut self, remote_path: &str, path: &Path) -> Result<()> {
+        let staging = format!("{remote_path}.part");
+        self.stage_file(
+            &staging,
+            path,
+            true,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await?;
+        self.rename_staged_file(&staging, remote_path).await
+    }
+
+    pub(crate) async fn stage_file(
+        &mut self,
+        staging: &str,
+        path: &Path,
+        initialize_parent: bool,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        match self {
+            Self::Ftp(client) => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(SnekBoxError::Process("Đã hủy truyền tệp FTP.".into())),
+                result = async {
+                    if let Some((parent, _)) = staging.rsplit_once('/').filter(|_| initialize_parent) {
+                        client.mkdir_p(parent).await?;
+                    }
+                    client.upload_reader(staging, tokio::fs::File::open(path).await?).await
+                } => result,
+            },
+            Self::Sftp(client) => {
+                client
+                    .stage_file(staging, path, initialize_parent, cancel)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn rename_staged_file(&mut self, staging: &str, target: &str) -> Result<()> {
+        match self {
+            Self::Ftp(client) => {
+                let (code, message) = client.send_cmd(&format!("RNFR {}", staging)).await?;
+                if code != 350 {
+                    return Err(SnekBoxError::Service(format!(
+                        "RNFR lỗi: {} {}",
+                        code, message
+                    )));
+                }
+                let (code, message) = client.send_cmd(&format!("RNTO {}", target)).await?;
+                if !(200..300).contains(&code) {
+                    return Err(SnekBoxError::Service(format!(
+                        "RNTO lỗi: {} {}",
+                        code, message
+                    )));
+                }
+                Ok(())
+            }
+            Self::Sftp(client) => client.rename_staged_file(staging, target).await,
+        }
+    }
+
+    pub(crate) async fn remove_staging_file(&mut self, staging: &str) -> Result<()> {
+        match self {
+            Self::Ftp(client) => client.delete_file(staging).await,
+            Self::Sftp(client) => client.remove_staging_file(staging).await,
+        }
+    }
+
     pub async fn mkdir_p(&mut self, remote_dir: &str) -> Result<()> {
         match self {
             Self::Ftp(c) => c.mkdir_p(remote_dir).await,
@@ -336,6 +513,25 @@ impl RemoteClient {
     pub async fn quit(&mut self) {
         if let Self::Ftp(c) = self {
             c.quit().await;
+        }
+    }
+
+    pub(crate) async fn download_into_file(
+        &mut self,
+        remote_path: &str,
+        path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        match self {
+            Self::Ftp(client) => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(SnekBoxError::Process("Đã hủy tải bản sao FTP.".into())),
+                result = async {
+                    let file = tokio::fs::File::create(path).await?;
+                    client.download_to(remote_path, file).await
+                } => result,
+            },
+            Self::Sftp(client) => client.download_into_file(remote_path, path, cancel).await,
         }
     }
 }

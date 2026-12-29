@@ -1,12 +1,15 @@
 (() => {
   const snekbox = window.SnekBox;
   const clearing = new Set();
-  let timer = null;
   let paused = false;
   let source = null;
   let lines = [];
   let message = '';
-  let reading = null;
+  let cursor = null;
+  let version = 0;
+  let displayLimit = 0;
+  let servicesSignature;
+  const poller = snekbox.createPoller(readLogs, 3000);
 
   function renderLogLines(resetScroll = false) {
     const panel = document.querySelector('#log-panel');
@@ -34,35 +37,54 @@
     if (copyBtn) copyBtn.disabled = !filtered.length;
   }
 
-  async function loadLogs({ automatic = false } = {}) {
+  function loadLogs() {
+    version++;
+    cursor = null;
+    return poller.wakeOnce();
+  }
+
+  async function readLogs() {
+    if (snekbox.state.activeView !== 'logs' || !snekbox.isWindowVisible()) return;
     const id = document.querySelector('#logs-service')?.value || '';
     const limit = Number(document.querySelector('#log-limit')?.value || 100);
     if (id !== source) {
       source = id;
-      reading = null;
+      cursor = null;
       lines = [];
       message = id ? 'Đang tải nhật ký…' : 'Chưa có dịch vụ để đọc nhật ký.';
       renderLogLines(true);
     }
-    if (!id || clearing.has(id) || reading?.limit === limit) return;
-    const request = { id, limit, automatic };
-    reading = request;
-    let res;
-    try {
-      res = await window.api.logs(id, limit);
-    } catch (error) {
-      res = { error: error?.message };
+    if (!id || clearing.has(id)) return;
+    if (displayLimit !== limit) {
+      displayLimit = limit;
+      cursor = null;
     }
-    if (reading !== request) return;
-    reading = null;
-    lines = res?.ok && Array.isArray(res.data) ? res.data : [];
-    message = res?.ok ? '' : res?.error || 'Không đọc được log.';
+    const requestVersion = version;
+    const current = cursor;
+    const res = await window.api.logsSince(id, current, limit)
+      .catch(error => ({ ok: false, error: error.message }));
+    if (version !== requestVersion || snekbox.state.activeView !== 'logs' || !snekbox.isWindowVisible()) return;
+    if (!res?.ok || !res.data) {
+      message = res?.error || 'Không đọc được log.';
+      lines = [];
+      cursor = null;
+      renderLogLines();
+      return;
+    }
+    const { reset, skipped, lines: incoming } = res.data;
+    cursor = res.data.cursor;
+    if (current && !reset && !skipped && !incoming.length) return;
+    lines = [...(current && !reset && !skipped ? lines : []), ...incoming].slice(-limit);
+    message = '';
     renderLogLines();
   }
 
   function populateServices(data) {
     const select = document.querySelector('#logs-service');
     if (!select || !data?.services) return;
+    const signature = JSON.stringify(data.services.map(service => [service.id, service.name]));
+    if (signature === servicesSignature) return;
+    servicesSignature = signature;
     const prev = select.value;
     select.disabled = !data.services.length;
     if (!data.services.length) {
@@ -83,16 +105,15 @@
   }
 
   function syncPolling() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (snekbox.state.activeView === 'logs' && !paused && !document.hidden) {
-      timer = setInterval(() => loadLogs({ automatic: true }), 3000);
-    }
+    return poller.setEnabled(snekbox.state.activeView === 'logs' && !paused && snekbox.isWindowVisible());
   }
 
   function openFor(serviceId) {
     const select = document.querySelector('#logs-service');
     if (select && Array.from(select.options).some(option => option.value === serviceId)) select.value = serviceId;
+    const sameView = snekbox.state.activeView === 'logs';
     snekbox.showView('logs');
+    if (sameView || paused) loadLogs();
   }
 
   function init() {
@@ -102,13 +123,11 @@
     document.querySelector('#log-limit')?.addEventListener('change', loadLogs);
     document.querySelector('#refresh-logs')?.addEventListener('click', loadLogs);
     document.querySelector('#open-logs')?.addEventListener('click', () => snekbox.request(() => window.api.openPath('logs')));
-    document.addEventListener('visibilitychange', () => {
-      syncPolling();
-      if (!document.hidden && !paused && snekbox.state.activeView === 'logs') loadLogs({ automatic: true });
-    });
+    document.addEventListener('visibilitychange', syncPolling);
+    window.addEventListener('snekbox-window-visibility', syncPolling);
     document.querySelector('#log-pause')?.addEventListener('click', event => {
       paused = !paused;
-      if (paused && reading?.automatic) reading = null;
+      if (paused) version++;
       event.currentTarget.textContent = paused ? 'Tiếp tục' : 'Tạm dừng';
       const statusEl = document.querySelector('#log-status');
       if (statusEl) {
@@ -116,7 +135,6 @@
         statusEl.className = `status ${paused ? 'status--installed' : 'status--running'}`;
       }
       syncPolling();
-      if (!paused) loadLogs();
     });
     document.querySelector('#clear-logs')?.addEventListener('click', () => {
       const select = document.querySelector('#logs-service');
@@ -130,7 +148,7 @@
         danger: true,
         onConfirm: async () => {
           clearing.add(id);
-          if (reading?.id === id) reading = null;
+          version++;
           try {
             await snekbox.request(() => window.api.clearLogs(id), `Đã xóa nhật ký ${name}.`);
           } finally {

@@ -273,7 +273,7 @@
       const wrap = document.querySelector('#sql-editor-result');
       const meta = document.querySelector('#sql-editor-meta');
       if (!res) return;
-      meta.textContent = `${res.rowCount} dòng · ${res.durationMs} ms${res.truncated ? ' (giới hạn 200 dòng)' : ''}`;
+      meta.textContent = `${res.rowCount} dòng · ${res.durationMs} ms${res.truncated ? ' (kết quả xem trước đã được rút gọn)' : ''}`;
       if (!res.columns.length) {
         wrap.replaceChildren(snekbox.makeEl('pre', 'console-box', res.raw || 'Đã thực thi thành công.'));
         return;

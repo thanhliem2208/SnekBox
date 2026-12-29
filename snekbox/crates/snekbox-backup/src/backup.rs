@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use sysinfo::Disks;
 use tokio_util::sync::CancellationToken;
@@ -20,6 +20,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 const SKIP_DIR_NAMES: &[&str] = &["caches", "compiled", "thumbs"];
+static BACKUP_REGISTRY_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -343,23 +344,29 @@ where
             full_path: zip_path.display().to_string(),
         };
 
-        let mut list = list_backups(paths);
-        list.insert(0, entry.clone());
-        let cap = retention.max(1);
-        let mut proj_count = 0usize;
-        let mut keep = Vec::new();
-        for item in list {
-            if item.project == site.name {
-                proj_count += 1;
-                if proj_count > cap {
-                    let old_file = backups_dir.join(&item.file);
-                    let _ = fs::remove_file(old_file);
-                    continue;
+        {
+            let _registry_write = BACKUP_REGISTRY_WRITE.lock().unwrap();
+            let mut list = list_backups(paths);
+            list.insert(0, entry.clone());
+            let cap = retention.max(1);
+            let mut proj_count = 0usize;
+            let mut keep = Vec::new();
+            let mut expired = Vec::new();
+            for item in list {
+                if item.project == site.name {
+                    proj_count += 1;
+                    if proj_count > cap {
+                        expired.push(item.file);
+                        continue;
+                    }
                 }
+                keep.push(item);
             }
-            keep.push(item);
+            save_registry(paths, &keep)?;
+            for file in expired {
+                let _ = fs::remove_file(backups_dir.join(file));
+            }
         }
-        save_registry(paths, &keep)?;
         on_progress(json!({ "stage": "done", "label": "Sao lưu hoàn tất.", "percent": 100 }));
         Ok(entry)
     })();
@@ -751,6 +758,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 }
 
 pub fn delete_backup(paths: &WorkspacePaths, id: &str) -> Result<Vec<BackupEntry>> {
+    let _registry_write = BACKUP_REGISTRY_WRITE.lock().unwrap();
     let list = list_backups(paths);
     let mut remaining = Vec::new();
     for item in list {

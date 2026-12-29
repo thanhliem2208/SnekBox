@@ -58,7 +58,11 @@ fn unwrap_single_root(dir: &Path) -> PathBuf {
 
 #[tauri::command]
 pub fn sites(st: State<'_, AppState>) -> IpcResponse<Vec<SiteRecord>> {
-    IpcResponse::ok(st.build_snapshot().sites)
+    let settings = st.settings.read().unwrap().clone();
+    let sites = load_sites(&st.paths, &settings)
+        .map(|sites| apply_https(sites, &settings))
+        .unwrap_or_default();
+    IpcResponse::ok(sites)
 }
 
 #[tauri::command]

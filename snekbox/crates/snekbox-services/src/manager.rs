@@ -251,6 +251,7 @@ impl ServiceManager {
             crash_count: self.crash_counts.get(id).copied().unwrap_or(0),
             ram_bytes: 0,
             cpu_sec: 0.0,
+            cpu_percent: None,
         }
     }
 

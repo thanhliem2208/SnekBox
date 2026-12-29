@@ -4,7 +4,17 @@
   let quickMode = 'changed';
   let currentRemoteDir = '/public_html';
   let createKind = '';
-  let lastDeployId = '';
+  let activePreviewId = '';
+
+  const RESULT_STATUS = {
+    ok: ['Thành công', 'running'],
+    success: ['Thành công', 'running'],
+    no_changes: ['Không có thay đổi', 'installed'],
+    partial: ['Hoàn tất một phần', 'warning'],
+    failed: ['Thất bại', 'danger'],
+    cancelled: ['Đã hủy', 'warning'],
+    needs_review: ['Cần đối chiếu trên host', 'danger']
+  };
 
   const STEP_LABELS = {
     export_db: 'Xuất & chuẩn hóa SQL',
@@ -48,12 +58,17 @@
       environment: document.querySelector('#deploy-environment')?.value || 'demo',
       protocol: document.querySelector('#deploy-protocol')?.value || 'ftp',
       host: document.querySelector('#deploy-host')?.value.trim() || '',
-      port: Number(document.querySelector('#deploy-port')?.value) || 21,
+      port: Number(document.querySelector('#deploy-port')?.value) || 0,
       user: document.querySelector('#deploy-user')?.value.trim() || '',
       password: document.querySelector('#deploy-pass')?.value || '',
       remotePath: document.querySelector('#deploy-remote-path')?.value.trim() || '/public_html',
       demoUrl: document.querySelector('#deploy-demo-url')?.value.trim() || ''
     };
+  }
+
+  function updatePortHint() {
+    document.querySelector('#deploy-port').placeholder =
+      document.querySelector('#deploy-protocol').value === 'sftp' ? '22' : '21';
   }
 
   function readDb() {
@@ -69,25 +84,12 @@
   }
 
   function readOptions() {
-    const autoEnv = document.querySelector('#deploy-auto-env').checked;
-    const zipMode = document.querySelector('#deploy-zip-mode').checked;
     return {
       quickMode,
-      exportDb: document.querySelector('#deploy-export-db').checked,
-      autoImportDb: document.querySelector('#deploy-auto-import-db').checked,
-      autoEnv,
-      autoConfigEnv: autoEnv,
-      cleanTables: document.querySelector('#deploy-clean-db').checked,
       includeVendor: document.querySelector('#deploy-include-vendor').checked,
       incremental: document.querySelector('#deploy-incremental').checked,
-      gitOnly: document.querySelector('#deploy-git-only').checked,
-      zipMode,
-      zipDeploy: zipMode,
       skipThumbsCache: document.querySelector('#deploy-skip-thumbs').checked,
-      clearRemoteCache: document.querySelector('#deploy-clear-cache').checked,
-      backupBeforeOverwrite: Boolean(document.querySelector('#deploy-backup-before-overwrite')?.checked),
-      excludePatterns: document.querySelector('#deploy-excludes').value.trim(),
-      concurrency: Number(document.querySelector('#deploy-concurrency').value) || 1,
+      excludePatterns: document.querySelector('#deploy-excludes').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
       importMode: document.querySelector('#deploy-import-mode').value || 'auto',
       localDbName: document.querySelector('#deploy-local-db').value || ''
     };
@@ -99,16 +101,19 @@
     document.querySelector('#deploy-environment').value = p.environment || 'demo';
     document.querySelector('#deploy-protocol').value = p.protocol || 'ftp';
     document.querySelector('#deploy-host').value = p.host || '';
-    document.querySelector('#deploy-port').value = p.port || 21;
+    document.querySelector('#deploy-port').value = p.port || '';
+    updatePortHint();
     document.querySelector('#deploy-user').value = p.user || '';
-    document.querySelector('#deploy-pass').value = p.password || '';
+    document.querySelector('#deploy-pass').value = '';
+    document.querySelector('#deploy-pass').placeholder = p.requiresPasswordReentry ? 'Nhập lại mật khẩu FTP/SFTP' : 'Nhập để ghi đè mật khẩu đã lưu';
     document.querySelector('#deploy-remote-path').value = p.remotePath || '/public_html';
     document.querySelector('#deploy-demo-url').value = p.demoUrl || '';
     document.querySelector('#deploy-db-host').value = p.remoteDbHost || 'localhost';
     document.querySelector('#deploy-db-port').value = p.remoteDbPort || 3306;
     document.querySelector('#deploy-db-name').value = p.remoteDbName || '';
     document.querySelector('#deploy-db-user').value = p.remoteDbUser || '';
-    document.querySelector('#deploy-db-pass').value = p.remoteDbPass || '';
+    document.querySelector('#deploy-db-pass').value = '';
+    document.querySelector('#deploy-db-pass').placeholder = p.requiresDbPasswordReentry ? 'Nhập lại mật khẩu DB' : 'Nhập để ghi đè mật khẩu đã lưu';
     document.querySelector('#deploy-import-mode').value = p.importMode || 'auto';
   }
 
@@ -142,123 +147,103 @@
     }));
   }
 
-  async function openRollbackModal(deployId, fallbackProfileId = '') {
-    const ftp = readFtp();
-    if (!ftp.host && fallbackProfileId) {
-      const found = profiles.find(p => p.id === fallbackProfileId);
-      if (found) fillProfile(found);
-    }
-    const effectiveFtp = readFtp();
-    if (!effectiveFtp.host) {
-      snekbox.toast('Chọn hồ sơ host hoặc nhập Host/User trước khi xem trước khôi phục.', 'warning');
-      return;
-    }
-    const preview = await snekbox.invokeData(() => window.api.deployRollbackPreview({
-      deployId,
-      ftpConfig: effectiveFtp
-    }));
-    if (!preview) return;
+  function sessionConnection(target) {
+    const current = readFtp();
+    if (!target?.user) return current;
+    const matchesAccount = config => {
+      const port = Number(config.port) || (config.protocol === 'sftp' ? 22 : 21);
+      return config.protocol === target.protocol && config.host.trim().toLowerCase() === target.host
+        && port === target.port && config.user === target.user;
+    };
+    const matchesCurrent = matchesAccount(current);
+    const saved = profiles.find(profile => profile.id === current.id && matchesAccount(profile))
+      || profiles.find(matchesAccount);
+    return {
+      id: saved?.id || '',
+      protocol: target.protocol,
+      host: target.host,
+      port: target.port,
+      user: target.user,
+      remotePath: target.remoteBase,
+      environment: target.environment,
+      password: matchesCurrent ? current.password : '',
+      demoUrl: matchesCurrent ? current.demoUrl : ''
+    };
+  }
+
+  function openRollbackModal(deployId, target) {
+    return openSessionReview(deployId, target, false);
+  }
+
+  async function openSessionReview(deployId, target, reconcile) {
+    if (activePreviewId) return;
+    const ftp = sessionConnection(target);
+    const action = reconcile ? window.api.deployReconcile : window.api.deployRollbackPreview;
+    const result = await snekbox.invokeData(() => action({ deployId, ftpConfig: !reconcile && target && !target.user ? null : ftp }));
+    if (!result) return;
+    if (reconcile) refreshHistory();
 
     const dialog = document.querySelector('#deploy-rollback-dialog');
-    const metaEl = document.querySelector('#deploy-rollback-meta');
-    metaEl.replaceChildren(
+    const savedTarget = result.target || result;
+    document.querySelector('#deploy-rollback-title').textContent = reconcile ? 'Đối chiếu phiên deploy' : 'Xem trước khôi phục tệp';
+    document.querySelector('#deploy-rollback-meta').replaceChildren(
       ...[
-        { label: 'Phiên deploy', value: preview.deployId },
-        { label: 'Host', value: preview.host || '—' },
-        { label: 'Môi trường', value: (preview.environment || 'demo').toUpperCase() },
-        { label: 'Thư mục đích', value: preview.remoteBase || '—' }
-      ].map(row => {
-        const div = snekbox.makeEl('div', 'check-row');
-        div.append(snekbox.makeEl('span', 'job-row__meta', row.label), snekbox.makeEl('strong', 'job-row__title', row.value));
-        return div;
+        ['Phiên', result.deployId],
+        ['Host', savedTarget.port ? savedTarget.protocol.toUpperCase() + ' ' + savedTarget.host + ':' + savedTarget.port : savedTarget.host],
+        ['Tài khoản', savedTarget.user],
+        ['Môi trường', savedTarget.environment],
+        ['Thư mục đích', savedTarget.remoteBase]
+      ].filter(([, value]) => value).map(([label, value]) => {
+        const row = snekbox.makeEl('div', 'check-row');
+        row.append(snekbox.makeEl('span', 'job-row__meta', label), snekbox.makeEl('strong', 'job-row__title', value));
+        return row;
       })
     );
 
-    const dbWarn = document.querySelector('#deploy-rollback-db-warning');
-    dbWarn.textContent = preview.dbNotice || 'Khôi phục chỉ áp dụng cho tệp tin trên host, KHÔNG hoàn tác cơ sở dữ liệu (DB).';
+    const notes = [...(result.blockers || [])];
+    if (result.backupDir) notes.push('Bản sao cục bộ ' + result.backupDir);
+    if (!reconcile) notes.push('Khôi phục áp dụng cho tệp. Dữ liệu DB được giữ nguyên.');
+    const notesEl = document.querySelector('#deploy-rollback-blockers');
+    notesEl.hidden = notes.length === 0;
+    notesEl.replaceChildren(...notes.map(note => snekbox.makeEl('p', 'notice', note)));
 
-    const blockersEl = document.querySelector('#deploy-rollback-blockers');
-    if (preview.blockers?.length) {
-      blockersEl.hidden = false;
-      blockersEl.replaceChildren(...preview.blockers.map(msg => {
-        const row = snekbox.makeEl('div', 'validator-item validator-item--error');
-        row.append(snekbox.makeEl('strong', 'validator-item__title', 'Chặn khôi phục'), snekbox.makeEl('p', 'validator-item__detail', msg));
-        return row;
-      }));
-    } else {
-      blockersEl.hidden = true;
-      blockersEl.replaceChildren();
-    }
+    const candidates = reconcile ? result.retryFiles || [] : result.filesToRestore || [];
+    const remaining = reconcile ? result.items || [] : result.retainedFiles || [];
+    const selections = new Map();
+    document.querySelector('#deploy-rollback-restore-heading').textContent = reconcile ? 'Tệp có thể thử lại' : 'Tệp có thể khôi phục';
+    document.querySelector('#deploy-rollback-restore-list').replaceChildren(...candidates.map(file => {
+      const label = snekbox.makeEl('label', 'check-item');
+      const checkbox = snekbox.makeEl('input', 'check-item__input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = true;
+      selections.set(file.relPath, checkbox);
+      label.append(checkbox, snekbox.makeEl('span', 'check-item__label', file.relPath + ' (' + snekbox.formatBytes(file.size) + ')'));
+      return label;
+    }));
+    document.querySelector('#deploy-rollback-restore-count').textContent = String(candidates.length);
+    document.querySelector('#deploy-rollback-new-heading').textContent = reconcile ? 'Kết quả trên host' : 'Tệp được giữ lại';
+    document.querySelector('#deploy-rollback-new-count').textContent = String(remaining.length);
+    document.querySelector('#deploy-rollback-new-list').textContent = remaining
+      .map(file => file.relPath + ' · ' + file.reason).join('\n') || 'Không có tệp trong danh sách.';
 
-    const driftPanel = document.querySelector('#deploy-rollback-drift-panel');
-    const driftList = document.querySelector('#deploy-rollback-drift-list');
-    const allowDriftBox = document.querySelector('#deploy-rollback-allow-drift');
-    allowDriftBox.checked = false;
-    if (preview.driftedFiles?.length) {
-      driftPanel.hidden = false;
-      driftList.replaceChildren(...preview.driftedFiles.map(d => {
-        const li = snekbox.makeEl('li', 'activity-item');
-        const body = snekbox.makeEl('div', 'activity-item__body');
-        body.append(snekbox.makeEl('strong', 'activity-item__title', d.relPath), snekbox.makeEl('span', 'activity-item__meta', d.reason));
-        li.append(body);
-        return li;
-      }));
-    } else {
-      driftPanel.hidden = true;
-      driftList.replaceChildren();
-    }
-
-    document.querySelector('#deploy-rollback-restore-count').textContent = String(preview.filesToRestore?.length || 0);
-    document.querySelector('#deploy-rollback-restore-list').textContent = (preview.filesToRestore || []).length
-      ? preview.filesToRestore.map(f => `${f.relPath} (${snekbox.formatBytes(f.size)})`).join('\n')
-      : 'Không có file ghi đè cần khôi phục.';
-
-    const newFiles = preview.newFilesToDelete || [];
-    document.querySelector('#deploy-rollback-new-count').textContent = String(newFiles.length);
-    document.querySelector('#deploy-rollback-new-list').textContent = newFiles.length
-      ? newFiles.map(f => f.relPath).join('\n')
-      : 'Không có file mới phát sinh.';
-
-    const deleteNewBox = document.querySelector('#deploy-rollback-delete-new');
-    deleteNewBox.checked = false;
-    deleteNewBox.disabled = newFiles.length === 0;
-
-    const submitBtn = document.querySelector('#deploy-rollback-submit');
-    submitBtn.disabled = !preview.ok;
+    const submit = document.querySelector('#deploy-rollback-submit');
+    submit.textContent = reconcile ? 'Thử lại tệp đã chọn' : 'Khôi phục tệp đã chọn';
+    const updateSubmit = () => {
+      submit.disabled = !result.previewId || !Array.from(selections.values()).some(input => input.checked);
+    };
+    for (const checkbox of selections.values()) checkbox.onchange = updateSubmit;
+    updateSubmit();
 
     const close = () => dialog.close();
     document.querySelector('#deploy-rollback-close').onclick = close;
     document.querySelector('#deploy-rollback-cancel').onclick = close;
     document.querySelector('#deploy-rollback-form').onsubmit = async event => {
       event.preventDefault();
-      if (!preview.ok) return;
-      if (preview.driftedFiles?.length && !allowDriftBox.checked) {
-        snekbox.toast('Cần đánh dấu xác nhận ghi đè các file đã thay đổi sau deploy.', 'warning');
-        return;
-      }
-      const wantDeleteNew = Boolean(deleteNewBox.checked && newFiles.length > 0);
+      if (submit.disabled || activePreviewId) return;
+      const skipFiles = Array.from(selections.entries()).filter(([, input]) => !input.checked).map(([path]) => path);
       close();
-      const prog = document.querySelector('#deploy-progress');
-      prog.hidden = false;
-      try {
-        const res = await snekbox.invokeData(() => window.api.deployRollback({
-          deployId: preview.deployId,
-          ftpConfig: effectiveFtp,
-          deleteNewFiles: wantDeleteNew,
-          confirmDeleteNewFiles: wantDeleteNew,
-          allowDrifted: Boolean(allowDriftBox.checked)
-        }));
-        if (res) {
-          snekbox.toast(`Đã khôi phục ${res.restoredCount} file${res.deletedNewCount ? `, xóa ${res.deletedNewCount} file mới` : ''}. (DB không hoàn tác)`, 'success');
-          document.querySelector('#deploy-result-panel').hidden = false;
-          document.querySelector('#deploy-result-badge').textContent = 'Đã khôi phục file';
-          document.querySelector('#deploy-result-badge').className = 'status status--installed';
-          document.querySelector('#deploy-result-log').textContent = `Phiên: ${res.deployId}\nKhôi phục: ${res.restoredCount} file\nĐã xóa file mới: ${res.deletedNewCount}\nLưu ý: ${res.dbNotice}`;
-          refreshHistory();
-        }
-      } finally {
-        prog.hidden = true;
-      }
+      switchDeployTab('run');
+      await runConfirmedDeploy(result.projectDir, ftp, { previewId: result.previewId, skipFiles, overwriteFiles: [] }, !reconcile);
     };
     dialog.showModal();
   }
@@ -277,21 +262,20 @@
     list.replaceChildren(...items.map(it => {
       const li = snekbox.makeEl('li', 'activity-item');
       const body = snekbox.makeEl('div', 'activity-item__body');
-      const statusCls = it.status === 'ok' ? 'status--running' : it.status === 'partial' ? 'status--warning' : 'status--danger';
-      const statusTxt = it.status === 'ok' ? 'OK' : it.status === 'partial' ? 'Một phần' : 'Lỗi';
-      const title = snekbox.makeEl('strong', 'activity-item__title', `${it.project} → ${it.profileName || it.host} [${(it.environment || 'demo').toUpperCase()}]`);
+      const [statusTxt, statusCls] = RESULT_STATUS[it.status] || RESULT_STATUS.failed;
+      const title = snekbox.makeEl('strong', 'activity-item__title', `${it.project || 'Deploy'} → ${it.profileName || it.host || '—'} [${(it.target?.environment || it.environment || 'demo').toUpperCase()}]`);
       const targetInfo = it.host ? ` · ${it.host}${it.remoteBase || ''}` : '';
-      const meta = snekbox.makeEl('span', 'activity-item__meta', `${it.uploadedFiles} file · ${it.mode}${it.dbSynced ? ' · DB' : ''}${targetInfo} · ${(it.durationMs / 1000).toFixed(1)}s`);
+      const meta = snekbox.makeEl('span', 'activity-item__meta', `${it.uploadedCount ?? it.uploadedFiles ?? 0} tệp${it.operation === 'rollback' ? ' · Khôi phục' : ''}${it.dbSynced ? ' · DB' : ''}${targetInfo} · ${(it.durationMs / 1000).toFixed(1)}s`);
       body.append(title, meta);
       if (it.detail) {
         body.append(snekbox.makeEl('span', 'sched-error-text', it.detail));
       }
       const right = snekbox.makeEl('div', 'history-row__actions');
-      right.append(snekbox.makeEl('span', `status ${statusCls}`, statusTxt));
-      if (it.steps?.length) {
+      right.append(snekbox.makeEl('span', `status status--${statusCls}`, statusTxt));
+      if (it.steps?.length || it.failedFiles?.length || it.backupDir) {
         right.append(snekbox.button('Chi tiết', () => {
           snekbox.modal.openDetailReport({
-            title: `Lịch sử deploy: ${it.id}`,
+            title: `Lịch sử deploy: ${it.deployId || it.id}`,
             rows: [
               { label: 'Dự án', value: it.project },
               { label: 'Host', value: it.host || it.profileName || '—' },
@@ -300,15 +284,18 @@
             ],
             logText: [
               'CÁC BƯỚC THỰC HIỆN:',
-              ...it.steps.map(s => `[${s.status.toUpperCase()}] ${STEP_LABELS[s.id] || s.id}: ${s.detail}`),
+              ...(it.steps || []).map(s => `[${s.status.toUpperCase()}] ${STEP_LABELS[s.id] || s.id}: ${s.detail}`),
               ...(it.changedFiles?.length ? ['\nFILE ĐÃ TÁC ĐỘNG:', ...it.changedFiles.map(f => `- ${f}`)] : []),
-              ...(it.failedFiles?.length ? ['\nFILE LỖI:', ...it.failedFiles.map(f => `- ${f.relPath}: ${f.error}`)] : [])
+              ...(it.failedFiles?.length ? ['\nFILE LỖI:', ...it.failedFiles.map(f => `- ${f.relPath || f.stage}: ${f.message || f.error}`)] : [])
             ].join('\n')
           });
         }, false, 'quiet'));
       }
-      if (it.backupReady) {
-        right.append(snekbox.button('Khôi phục file', () => openRollbackModal(it.id, it.profileId), false, 'compact'));
+      if (it.canReconcile) {
+        right.append(snekbox.button('Đối chiếu host', () => openSessionReview(it.deployId, it.target, true), false, 'quiet'));
+      }
+      if (it.backupReady || it.canReconcile) {
+        right.append(snekbox.button('Xem khôi phục', () => openRollbackModal(it.deployId || it.id, it.target || {}), false, 'compact'));
       }
       right.append(snekbox.makeEl('span', 'activity-item__time', snekbox.timeAgo(it.at)));
       li.append(body, right);
@@ -411,10 +398,20 @@
         snekbox.makeEl('td', 'data-table__cell', e.modified || e.date || '—'),
         snekbox.makeEl('td', 'data-table__cell')
       );
-      tr.lastChild.append(snekbox.button('Xóa', async () => {
-        const p = (currentRemoteDir === '/' ? '' : currentRemoteDir) + '/' + e.name;
-        const ok = await snekbox.invokeData(() => window.api.deployRemoteDelete(readFtp(), p, e.isDirectory));
-        if (ok) loadRemote(currentRemoteDir);
+      tr.lastChild.append(snekbox.button('Xóa', () => {
+        const ftp = readFtp();
+        const parent = targetDir || '/';
+        const path = (parent === '/' ? '' : parent) + '/' + e.name;
+        snekbox.modal.confirmAction({
+          title: 'Xóa trên host',
+          description: `${ftp.host} · ${path}`,
+          confirmLabel: 'Xóa',
+          danger: true,
+          onConfirm: async () => {
+            const ok = await snekbox.invokeData(() => window.api.deployRemoteDelete(ftp, path, e.isDirectory));
+            if (ok && currentRemoteDir === parent) loadRemote(parent);
+          }
+        });
       }, false, 'quiet'));
       return tr;
     }));
@@ -424,20 +421,15 @@
     const box = document.querySelector('#deploy-live-box');
     if (!box || !res) return;
     box.hidden = false;
-    document.querySelector('#deploy-live-target-badge').textContent = `${res.protocol.toUpperCase()} · ${res.host}${res.remoteBase} [${res.environment.toUpperCase()}]`;
-    const summaryEl = document.querySelector('#deploy-live-summary');
-    const c1 = snekbox.makeEl('div', 'deploy-compare-card');
-    c1.append(snekbox.makeEl('span', 'deploy-compare-card__label', 'File mới trên host'), snekbox.makeEl('strong', 'deploy-compare-card__value', String(res.newFiles.length)));
-    const c2 = snekbox.makeEl('div', 'deploy-compare-card');
-    c2.append(snekbox.makeEl('span', 'deploy-compare-card__label', 'File sắp ghi đè'), snekbox.makeEl('strong', 'deploy-compare-card__value', String(res.overwriteFiles.length)));
-    summaryEl.replaceChildren(c1, c2);
-    document.querySelector('#deploy-live-log').textContent = [
-      `Host: ${res.host}:${res.port} | Môi trường: ${res.environment.toUpperCase()} | Thư mục: ${res.remoteBase}`,
-      `Tổng cần tải lên: ${res.totalToUpload} file (${snekbox.formatBytes(res.totalBytes)})`,
-      '',
-      ...res.overwriteFiles.slice(0, 30).map(f => `[GHI ĐÈ] ${f.relPath} (local ${snekbox.formatBytes(f.localSize)} / host ${snekbox.formatBytes(f.remoteSize)})`),
-      ...res.newFiles.slice(0, 30).map(f => `[MỚI] ${f.relPath} (${snekbox.formatBytes(f.localSize)})`)
-    ].join('\n');
+    const target = res.target;
+    document.querySelector('#deploy-live-target-badge').textContent = `${target.protocol.toUpperCase()} · ${target.host}:${target.port} ${target.remoteBase}`;
+    document.querySelector('#deploy-live-summary').replaceChildren(
+      snekbox.makeEl('span', 'status status--running', `Sẵn sàng gửi: ${res.summary.upload}`),
+      snekbox.makeEl('span', 'status status--warning', `Cần quyết định: ${res.summary.requiresDecision}`),
+      snekbox.makeEl('span', 'status status--danger', `Bị chặn: ${res.summary.blocked}`)
+    );
+    document.querySelector('#deploy-live-log').textContent = res.items
+      .slice(0, 60).map(file => `${file.relPath} · ${file.reason}`).join('\n');
   }
 
   function renderConflictDiff(diff, relPath) {
@@ -448,52 +440,29 @@
     if (!panel || !bodyEl) return;
     panel.hidden = false;
     titleEl.textContent = `Khác biệt: ${relPath}`;
-    if (!diff || !diff.allowed) {
-      noticeEl.hidden = false;
-      noticeEl.textContent = diff?.reason || 'Không hiển thị khác biệt cho tệp này.';
-      bodyEl.replaceChildren();
-      return;
+    noticeEl.hidden = false;
+    noticeEl.textContent = diff?.found ? 'Nội dung đã qua bộ lọc thông tin nhạy cảm.' : 'Bản xem khác biệt đã hết hạn hoặc không khả dụng.';
+    bodyEl.replaceChildren();
+    if (diff?.found) {
+      bodyEl.append(
+        snekbox.makeEl('strong', 'diff-line__text', 'Nội dung trên host'),
+        snekbox.makeEl('pre', 'diff-line__text', diff.remote),
+        snekbox.makeEl('strong', 'diff-line__text', 'Nội dung local'),
+        snekbox.makeEl('pre', 'diff-line__text', diff.local)
+      );
     }
-    const parts = [];
-    if (diff.redacted) parts.push('Đã tự động che thông tin nhạy cảm (mật khẩu, token, key).');
-    if (diff.stats) parts.push(`+${diff.stats.added} dòng thêm · -${diff.stats.removed} dòng xóa.`);
-    if (diff.truncated) parts.push('Nội dung khác biệt quá dài, đã rút gọn.');
-    noticeEl.hidden = !parts.length;
-    noticeEl.textContent = parts.join(' ');
-    if (!(diff.lines || []).length) {
-      bodyEl.replaceChildren(snekbox.makeEl('div', 'diff-line diff-line--hunk', 'Không phát hiện khác biệt theo dòng sau khi chuẩn hóa.'));
-      return;
-    }
-    bodyEl.replaceChildren(...diff.lines.map(ln => {
-      const cls = ln.type === 'add'
-        ? 'diff-line diff-line--add'
-        : ln.type === 'del'
-          ? 'diff-line diff-line--del'
-          : ln.type === 'hunk'
-            ? 'diff-line diff-line--hunk'
-            : 'diff-line';
-      const row = snekbox.makeEl('div', cls);
-      const oldSpan = snekbox.makeEl('span', 'diff-line__num', ln.oldLine ?? '');
-      const newSpan = snekbox.makeEl('span', 'diff-line__num', ln.newLine ?? '');
-      const prefix = ln.type === 'add' ? '+ ' : ln.type === 'del' ? '- ' : ln.type === 'hunk' ? '' : '  ';
-      const textSpan = snekbox.makeEl('span', 'diff-line__text', `${prefix}${ln.text ?? ''}`);
-      row.append(oldSpan, newSpan, textSpan);
-      return row;
-    }));
   }
 
-  async function openDeployConfirmModal(projectDir, ftp, db, opts, { previewOnly = false } = {}) {
+  async function openDeployConfirmModal(projectDir, ftp, opts, { previewOnly = false } = {}) {
     setNotice('Đang đối chiếu nội dung local, host và mốc lần deploy gần nhất…');
     const report = await snekbox.invokeData(() => window.api.deployInspectConflicts({
       projectDir,
       profileId: document.querySelector('#deploy-profile-select').value,
       ftpConfig: ftp,
-      dbConfig: db,
-      options: opts,
-      quickMode
+      options: opts
     }));
     setNotice('');
-    if (!report) return;
+    if (!report?.target) return;
 
     const dialog = document.querySelector('#deploy-confirm-dialog');
     const sum = report.summary || {};
@@ -503,7 +472,7 @@
 
     document.querySelector('#deploy-confirm-meta').replaceChildren(
       ...[
-        { label: 'Host', value: `${(report.protocol || ftp.protocol || 'ftp').toUpperCase()} ${report.target.host}:${report.target.port}` },
+        { label: 'Host', value: `${report.target.protocol.toUpperCase()} ${report.target.host}:${report.target.port}` },
         { label: 'Môi trường', value: (report.target.environment || 'demo').toUpperCase() },
         { label: 'Thư mục đích', value: report.target.remoteBase },
         { label: 'Chế độ', value: opts.zipDeploy ? 'Nén ZIP' : 'Tải từng file' },
@@ -597,7 +566,7 @@
         body.append(snekbox.makeEl('span', 'conflict-row__reason', emptyText));
       } else {
         const wrap = snekbox.makeEl('div', 'conflict-select-list');
-        for (const item of list.slice(0, 120)) {
+        for (const item of list) {
           const lbl = snekbox.makeEl('label', 'conflict-select-item');
           const cb = document.createElement('input');
           cb.type = 'checkbox';
@@ -608,18 +577,17 @@
           lbl.append(cb, txt);
           wrap.append(lbl);
         }
-        if (list.length > 120) {
-          wrap.append(snekbox.makeEl('span', 'conflict-row__reason', `… và ${list.length - 120} file khác sẽ được gửi mặc định.`));
-        }
         body.append(wrap);
       }
       card.append(head, body);
       return card;
     };
 
-    document.querySelector('#deploy-confirm-db-note').textContent = opts.backupBeforeOverwrite
-      ? 'Hệ thống sẽ tận dụng bản remote đã tải khi kiểm tra xung đột để sao lưu trước khi ghi đè (không tải hai lần). Rollback chỉ áp dụng cho file, KHÔNG hoàn tác DB.'
-      : 'Đang tắt sao lưu bản gốc trước khi ghi đè — phiên này sẽ không tạo bản Rollback trong SnekBox.';
+    document.querySelector('#deploy-confirm-db-note').textContent = report.writeAllowed
+      ? 'Tệp cũ được sao lưu trước khi thay thế. Danh sách xác nhận có hiệu lực 10 phút.'
+      : opts.quickMode === 'database'
+        ? 'Dùng nút Xuất SQL để tạo bản sao cơ sở dữ liệu cục bộ.'
+        : 'Chế độ xem trước. Deploy tệp hiện chỉ mở cho môi trường Demo.';
 
     document.querySelector('#deploy-confirm-lists').replaceChildren(
       buildSelectableCard('File mới', newFiles, 'Không có file mới.'),
@@ -627,12 +595,14 @@
     );
 
     const submitBtn = document.querySelector('#deploy-confirm-submit');
+    submitBtn.disabled = !report.writeAllowed || report.scannedCount !== report.totalCount;
     submitBtn.textContent = previewOnly ? 'Triển khai theo lựa chọn' : 'Xác nhận Deploy';
     const close = () => dialog.close();
     document.querySelector('#deploy-confirm-close').onclick = close;
     document.querySelector('#deploy-confirm-cancel').onclick = close;
     document.querySelector('#deploy-confirm-form').onsubmit = async event => {
       event.preventDefault();
+      if (submitBtn.disabled || activePreviewId) return;
       const overwriteFiles = [];
       const skipFiles = [];
       for (const [rel, sel] of decisionSelects.entries()) {
@@ -643,9 +613,8 @@
         if (!cb.checked) skipFiles.push(rel);
       }
       close();
-      await runConfirmedDeploy(projectDir, ftp, db, opts, {
+      await runConfirmedDeploy(projectDir, ftp, {
         previewId: report.previewId,
-        previewSnapshot: report.previewSnapshot,
         overwriteFiles,
         skipFiles
       });
@@ -653,67 +622,57 @@
     dialog.showModal();
   }
 
-  async function runConfirmedDeploy(projectDir, ftp, db, opts, conflictDecisions = null) {
+  async function runConfirmedDeploy(projectDir, ftp, conflictDecisions, rollback = false) {
     const abortBtn = document.querySelector('#deploy-abort-btn');
     const prog = document.querySelector('#deploy-progress');
     const rollbackBtn = document.querySelector('#deploy-rollback-result-btn');
+    activePreviewId = conflictDecisions.previewId;
     abortBtn.hidden = false;
     prog.hidden = false;
+    document.querySelector('#deploy-progress-label').textContent = 'Đang bắt đầu deploy…';
+    document.querySelector('#deploy-progress-bar').value = 0;
+    const reconcileBtn = document.querySelector('#deploy-reconcile-result-btn');
+    reconcileBtn.hidden = true;
     rollbackBtn.hidden = true;
     try {
-      const res = await snekbox.invokeData(() => window.api.deployRun({
+      const run = rollback ? window.api.deployRollback : window.api.deployRun;
+      const res = await snekbox.invokeData(() => run({
         projectDir,
-        profileId: document.querySelector('#deploy-profile-select').value,
         ftpConfig: ftp,
-        dbConfig: db,
-        options: opts,
-        conflictDecisions,
-        verifyUrlAfterDeploy: Boolean(ftp.demoUrl)
+        conflictDecisions
       }));
       if (res) {
-        lastDeployId = res.deployId || '';
         document.querySelector('#deploy-result-panel').hidden = false;
         const badge = document.querySelector('#deploy-result-badge');
-        if (res.rollbackRecommended) {
-          badge.textContent = 'URL kiểm tra lỗi';
-          badge.className = 'status status--warning';
-        } else {
-          badge.textContent = 'Thành công';
-          badge.className = 'status status--running';
-        }
+        const [statusText, statusClass] = RESULT_STATUS[res.status] || RESULT_STATUS.failed;
+        badge.textContent = statusText;
+        badge.className = `status status--${statusClass}`;
         renderSteps(res.steps || []);
-        const cs = res.conflictSummary;
         const lines = [
           `Phiên: ${res.deployId || '—'}`,
-          `File đã upload: ${res.uploadedCount || 0}`,
+          `${res.operation === 'rollback' ? 'Tệp đã khôi phục' : 'Tệp đã tải lên'}: ${res.uploadedCount || 0}`,
           `Đã sao lưu trước ghi đè: ${res.overwrittenCount || 0} file · File mới: ${res.newCount || 0}`,
           `Thời gian: ${((res.durationMs || 0) / 1000).toFixed(1)}s`
         ];
-        if (cs?.enabled) {
-          lines.push(`Đối chiếu xung đột: giống host ${cs.skippedUnchanged?.length || 0} · bỏ qua ${cs.skippedByUser?.length || 0} · giữ host do xung đột ${cs.skippedConflicts?.length || 0} · bị chặn ${(cs.blockedFiles?.length || 0) + (cs.recheckBlockedFiles?.length || 0)}`);
-          if (cs.recheckBlockedFiles?.length) {
-            lines.push(`Đã chặn vì thay đổi sau khi xem trước: ${cs.recheckBlockedFiles.map(f => f.relPath).join(', ')}`);
-          }
-        }
-        if (res.urlCheck) {
-          lines.push(`Kiểm tra URL: ${res.urlCheck.ok ? 'OK' : 'LỖI'} (HTTP ${res.urlCheck.status || 0} · ${res.urlCheck.latencyMs || 0}ms)`);
-        }
-        if (res.rollbackRecommended) {
-          lines.push('Khuyến nghị: Bấm "Xem trước khôi phục" để xem phương án hoàn tác các file đã thay đổi.');
-        }
+        if (res.backupDir) lines.push(`Nhật ký và bản sao: ${res.backupDir}`);
+        if (res.historyError) lines.push(`Lưu lịch sử thất bại: ${res.historyError}`);
+        for (const file of res.failedFiles || []) lines.push(`${file.relPath || file.stage}: ${file.message}`);
         document.querySelector('#deploy-result-log').textContent = lines.join('\n');
         rollbackBtn.hidden = !res.backupReady;
-        rollbackBtn.onclick = () => openRollbackModal(res.deployId);
+        rollbackBtn.onclick = () => openRollbackModal(res.deployId, res.target);
+        reconcileBtn.hidden = !res.backupDir || ['success', 'no_changes'].includes(res.status);
+        reconcileBtn.onclick = () => openSessionReview(res.deployId, res.target, true);
         const demoUrl = ftp.demoUrl;
         const openBtn = document.querySelector('#deploy-open-demo');
         openBtn.hidden = !demoUrl;
         openBtn.onclick = () => snekbox.request(() => window.api.openUrl(demoUrl));
-        snekbox.toast(res.rollbackRecommended ? 'Deploy xong nhưng URL kiểm tra lỗi!' : 'Deploy hoàn tất!', res.rollbackRecommended ? 'warning' : 'success');
+        snekbox.toast(statusText, { running: 'success', installed: 'info', warning: 'warning', danger: 'error' }[statusClass]);
         refreshHistory();
       } else {
         refreshHistory();
       }
     } finally {
+      activePreviewId = '';
       abortBtn.hidden = true;
       prog.hidden = true;
     }
@@ -734,6 +693,7 @@
         document.querySelector('#deploy-incremental').checked = quickMode === 'changed';
       });
     });
+    document.querySelector('#deploy-protocol')?.addEventListener('change', updatePortHint);
     document.querySelector('#deploy-site-select')?.addEventListener('change', event => {
       document.querySelector('#deploy-project-path').value = event.target.value;
     });
@@ -761,6 +721,7 @@
         const list = await window.api.deployProfilesList();
         if (list?.ok) profiles = list.data || [];
         renderProfiles(saved.id);
+        fillProfile(saved);
         snekbox.toast(`Đã lưu hồ sơ "${saved.name}".`, 'success');
       }
     });
@@ -776,16 +737,14 @@
         projectDir,
         profileId: document.querySelector('#deploy-profile-select').value,
         ftpConfig: readFtp(),
-        dbConfig: readDb(),
-        options: readOptions(),
-        quickMode
+        options: readOptions()
       }));
       const box = document.querySelector('#deploy-precheck-box');
       if (!res || !box) return;
       box.hidden = false;
       box.replaceChildren(...res.checks.map(c => {
-        const row = snekbox.makeEl('div', `validator-item validator-item--${c.level}`);
-        row.append(snekbox.makeEl('strong', 'validator-item__title', c.title), snekbox.makeEl('p', 'validator-item__detail', c.detail));
+        const row = snekbox.makeEl('div', `validator-item validator-item--${c.ok ? 'ok' : 'error'}`);
+        row.append(snekbox.makeEl('strong', 'validator-item__title', c.label));
         return row;
       }));
     });
@@ -794,18 +753,18 @@
       const res = await snekbox.invokeData(() => window.api.deployCompare({
         projectDir,
         profileId: document.querySelector('#deploy-profile-select').value,
-        options: readOptions(),
-        quickMode
+        ftpConfig: readFtp(),
+        options: readOptions()
       }));
       const box = document.querySelector('#deploy-manifest-box');
       if (!res || !box) return;
       box.hidden = false;
       document.querySelector('#deploy-manifest-log').textContent = [
         res.hasManifest ? 'Nguồn: Manifest lần deploy trước (chưa kiểm tra trực tiếp trên host)' : 'Chưa có manifest trước đó — tất cả file được tính là mới theo local.',
-        `• Mới: ${res.summary.added} · Thay đổi (ghi đè): ${res.summary.overwrite} · Không đổi: ${res.summary.unchanged}`,
+        `• Mới: ${res.newCount} · Thay đổi (ghi đè): ${res.changedCount} · Không đổi: ${res.unchangedCount}`,
         '',
-        ...res.overwrite.slice(0, 20).map(f => `[ĐỔI] ${f.relPath}`),
-        ...res.added.slice(0, 20).map(f => `[MỚI] ${f.relPath}`)
+        ...res.changedFiles.slice(0, 20).map(path => `[ĐỔI] ${path}`),
+        ...res.newFiles.slice(0, 20).map(path => `[MỚI] ${path}`)
       ].join('\n');
     });
     document.querySelector('#deploy-compare-live-btn')?.addEventListener('click', async () => {
@@ -825,27 +784,27 @@
     document.querySelector('#deploy-preview-btn')?.addEventListener('click', async () => {
       const projectDir = document.querySelector('#deploy-project-path').value;
       const ftp = readFtp();
-      const db = readDb();
       const opts = readOptions();
       if (projectDir && ftp.host && ftp.user) {
-        await openDeployConfirmModal(projectDir, ftp, db, opts, { previewOnly: true });
+        await openDeployConfirmModal(projectDir, ftp, opts, { previewOnly: true });
         return;
       }
       const res = await snekbox.invokeData(() => window.api.deployPreview({
         projectDir,
         profileId: document.querySelector('#deploy-profile-select').value,
+        ftpConfig: ftp,
         options: opts
       }));
       const box = document.querySelector('#deploy-preview-box');
       if (!res || !box) return;
       box.hidden = false;
-      box.textContent = `Xem trước cục bộ (chưa kết nối host): ${res.uploadFiles || res.files?.length || 0} file (${snekbox.formatBytes(res.uploadBytes || 0)}).\n`
+      box.textContent = `Xem trước cục bộ (chưa kết nối host): ${res.fileCount || 0} file (${snekbox.formatBytes(res.totalBytes || 0)}).\n`
         + (res.files || []).slice(0, 40).map(f => f.path || f.relPath || f).join('\n');
     });
     document.querySelector('#deploy-test-btn')?.addEventListener('click', async () => {
       setNotice('Đang kiểm tra kết nối…');
       const res = await snekbox.invokeData(() => window.api.deployTest(readFtp()));
-      if (res) setNotice(`Kết nối thành công! Thư mục: ${res.pwd || '/'}`, false);
+      if (res) setNotice(`Kết nối thành công! Thư mục: ${res.remotePath || '/'}`, false);
     });
     document.querySelector('#deploy-scan-domains-btn')?.addEventListener('click', async () => {
       const domains = await snekbox.invokeData(() => window.api.deployRemoteScanDomains(readFtp()));
@@ -858,9 +817,9 @@
       }
       chips.hidden = false;
       chips.replaceChildren(...domains.map(d => {
-        const btn = snekbox.makeEl('button', 'preset-chip', d.label);
+        const btn = snekbox.makeEl('button', 'preset-chip', d);
         btn.type = 'button';
-        btn.addEventListener('click', () => loadRemote(d.path));
+        btn.addEventListener('click', () => loadRemote(d));
         return btn;
       }));
     });
@@ -887,7 +846,7 @@
       document.querySelector('#deploy-remote-create-box').hidden = true;
       loadRemote(currentRemoteDir);
     });
-    document.querySelector('#deploy-abort-btn')?.addEventListener('click', () => window.api.deployAbort());
+    document.querySelector('#deploy-abort-btn')?.addEventListener('click', () => activePreviewId && window.api.deployAbort(activePreviewId));
     document.querySelector('#deploy-run-btn')?.addEventListener('click', async () => {
       const projectDir = document.querySelector('#deploy-project-path').value;
       const ftp = readFtp();
@@ -898,13 +857,8 @@
       await openDeployConfirmModal(projectDir, ftp, db, opts, { previewOnly: false });
     });
     document.querySelector('#deploy-sync-db-btn')?.addEventListener('click', async () => {
-      const res = await snekbox.invokeData(() => window.api.deploySyncDb({
-        projectDir: document.querySelector('#deploy-project-path').value,
-        ftpConfig: readFtp(),
-        dbConfig: readDb(),
-        options: readOptions()
-      }));
-      if (res) snekbox.toast('Đồng bộ database lên host thành công!', 'success');
+      const res = await snekbox.invokeData(() => window.api.deploySyncDb({ options: readOptions() }));
+      if (res) setNotice(`Đã xuất SQL: ${res.exportedSqlFile}`);
     });
     document.querySelector('#deploy-verify-url-btn')?.addEventListener('click', async () => {
       const url = readFtp().demoUrl;
@@ -929,12 +883,9 @@
         }
       });
     });
-    document.querySelector('#deploy-rollback-result-btn')?.addEventListener('click', () => {
-      if (lastDeployId) openRollbackModal(lastDeployId);
-    });
     window.api.onDeployProgress?.(p => {
       const prog = document.querySelector('#deploy-progress');
-      if (prog && !prog.hidden) {
+      if (p.previewId === activePreviewId && prog && !prog.hidden) {
         document.querySelector('#deploy-progress-label').textContent = p.message || p.stage || 'Đang xử lý…';
         document.querySelector('#deploy-progress-bar').value = Number(p.percent || 0);
       }

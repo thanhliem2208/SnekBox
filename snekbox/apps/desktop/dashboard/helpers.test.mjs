@@ -76,6 +76,7 @@ test('selectDashboardServices and countServiceScope respect DB selection and act
 });
 
 test('computeCpuPercent handles direct value, missing samples, PID change, and clamped delta', () => {
+  assert.equal(computeCpuPercent({ pid: 100, cpuSec: 20, cpuPercent: null }, { pid: 100, cpuSec: 1, now: 0 }, 2500, 8), null);
   assert.equal(computeCpuPercent({ cpuPercent: 12.5 }, null, 1000, 4), 12.5);
   assert.equal(computeCpuPercent({ cpuPercent: 140 }, null, 1000, 4), 100);
   assert.equal(computeCpuPercent({ pid: 100, cpuSec: 1.0 }, null, 1000, 4), null);

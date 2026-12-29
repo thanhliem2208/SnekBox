@@ -5,15 +5,45 @@ use snekbox_config::{
 };
 use snekbox_core::{AppStateSnapshot, HealthReport, IpcResponse};
 use snekbox_services::{is_service_installed, prepare_certificates, write_vhosts};
-use snekbox_storage::{apply_https, clear_activities, load_sites};
+use snekbox_storage::{apply_https, clear_activities, load_sites, LayoutMode};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 pub fn state(st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
     IpcResponse::ok(st.build_snapshot())
+}
+
+#[tauri::command]
+pub fn window_visible(app: AppHandle) -> IpcResponse<bool> {
+    IpcResponse::ok(app.get_webview_window("main").is_some_and(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+    }))
+}
+
+#[tauri::command]
+pub async fn save_last_view(st: State<'_, AppState>, view: String) -> Result<IpcResponse<bool>, String> {
+    if st.paths.layout == LayoutMode::HybridConflict {
+        return Ok(IpcResponse::err("Workspace đang khóa ghi do xung đột phiên bản."));
+    }
+    let _settings_write = st.settings_write.lock().await;
+    let mut settings = st.settings.read().unwrap().clone();
+    if settings.last_view == view {
+        return Ok(IpcResponse::ok(true));
+    }
+    settings.last_view = view;
+    let path = st.paths.settings_file();
+    match tauri::async_runtime::spawn_blocking(move || save_settings(&path, &settings))
+        .await.map_err(|error| error.to_string())?
+    {
+        Ok(saved) => {
+            *st.settings.write().unwrap() = saved;
+            Ok(IpcResponse::ok(true))
+        }
+        Err(error) => Ok(IpcResponse::err(error.to_string())),
+    }
 }
 
 #[tauri::command]
@@ -48,13 +78,13 @@ pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> Result<
         *st.registry.write().unwrap() = reg;
         st.manager.lock().await.reload_services(by_id);
         let _ = st.refresh_health();
-        Ok(st.build_snapshot())
+        Ok(())
     }
     .await;
     st.end_busy();
-    st.emit_status(&app);
+    let snapshot = st.emit_status(&app);
     match res {
-        Ok(snap) => Ok(IpcResponse::ok(snap)),
+        Ok(()) => Ok(IpcResponse::ok(snapshot)),
         Err(e) => Ok(IpcResponse::err(e)),
     }
 }
@@ -68,6 +98,7 @@ pub async fn set_settings(
     if let Err(e) = st.try_begin_busy() {
         return Ok(IpcResponse::err(e));
     }
+    let _settings_write = st.settings_write.lock().await;
     st.emit_status(&app);
     let res = async {
         let current = st.settings.read().unwrap().clone();
@@ -180,6 +211,7 @@ pub async fn reset_module(
     st: State<'_, AppState>,
     module: String,
 ) -> Result<IpcResponse<Value>, String> {
+    let _settings_write = st.settings_write.lock().await;
     let mut next = st.settings.read().unwrap().clone();
     let defaults = Settings::default();
     match module.as_str() {

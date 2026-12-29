@@ -189,7 +189,10 @@ pub async fn query_database(
         Ok(c) => c,
         Err(e) => return Ok(IpcResponse::err(e)),
     };
-    Ok(IpcResponse::from_result(client.execute_query(&name, &sql, allow_write.unwrap_or(false), 200)))
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        client.execute_query(&name, &sql, allow_write.unwrap_or(false), 200)
+    }).await.map_err(|error| error.to_string())?;
+    Ok(IpcResponse::from_result(result))
 }
 
 #[tauri::command]

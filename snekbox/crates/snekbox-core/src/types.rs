@@ -338,6 +338,8 @@ pub struct StorageStats {
     pub logs_bytes: u64,
     pub cache_bytes: u64,
     pub measured_at: String,
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,6 +351,8 @@ pub struct ServiceRuntimeMetrics {
     pub crash_count: u32,
     pub ram_bytes: u64,
     pub cpu_sec: f64,
+    #[serde(default)]
+    pub cpu_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -407,10 +411,49 @@ pub struct JobRecord {
     pub started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default)]
     pub logs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobSummary {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub job_type: String,
+    pub label: String,
+    pub project: String,
+    pub status: String,
+    pub cancellable: bool,
+    pub requires_confirm_to_retry: bool,
+    pub progress: JobProgress,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub cancel_requested_at: Option<String>,
+    pub error: Option<String>,
+}
+
+impl From<&JobRecord> for JobSummary {
+    fn from(job: &JobRecord) -> Self {
+        Self {
+            id: job.id.clone(),
+            job_type: job.job_type.clone(),
+            label: job.label.clone(),
+            project: job.project.clone(),
+            status: job.status.clone(),
+            cancellable: job.cancellable,
+            requires_confirm_to_retry: job.requires_confirm_to_retry,
+            progress: job.progress.clone(),
+            started_at: job.started_at.clone(),
+            finished_at: job.finished_at.clone(),
+            cancel_requested_at: job.cancel_requested_at.clone(),
+            error: job.error.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

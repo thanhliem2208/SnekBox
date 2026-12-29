@@ -205,7 +205,7 @@
 
     <section class="tab-view tab-view--active" id="view-dashboard" aria-labelledby="title-dashboard">
       <div class="devtool-root" id="devtool-dashboard"></div>
-      <details class="dt-details"><summary class="dt-details__label">Tài nguyên hệ thống và lối tắt</summary>
+      <details class="dt-details" id="dash-resources"><summary class="dt-details__label">Tài nguyên hệ thống và lối tắt</summary>
       <div class="kpi-grid" id="dash-kpi-grid">
         <article class="metric-card">
           <div class="metric-card__head">
@@ -1696,7 +1696,7 @@
         </div>
         <div class="page-header__actions" id="deploy-header-actions">
           <button class="button button--compact" id="deploy-preview-btn" type="button">Xem trước</button>
-          <button class="button button--compact" id="deploy-sync-db-btn" type="button">Sync DB</button>
+          <button class="button button--compact" id="deploy-sync-db-btn" type="button">Xuất SQL</button>
           <button class="button button--danger button--compact" id="deploy-abort-btn" type="button" hidden>Hủy</button>
           <button class="button button--primary button--compact" id="deploy-run-btn" type="button">Deploy ngay</button>
         </div>
@@ -1704,7 +1704,7 @@
 
       <section class="panel deploy-vip-gate" id="deploy-vip-gate" hidden>
         <strong class="deploy-vip-gate__title">Tính năng Deploy yêu cầu Key VIP</strong>
-        <p class="deploy-vip-gate__desc">Hỗ trợ FTP, FTPS, SFTP, phát hiện xung đột theo nội dung file, xem diff che bí mật và rollback file.</p>
+        <p class="deploy-vip-gate__desc">Kết nối FTP và SFTP, đối chiếu nội dung trên host và sao lưu tệp trước khi thay thế.</p>
         <button class="button button--primary button--compact" id="deploy-go-settings" type="button">Nhập Key VIP trong Cài đặt</button>
       </section>
 
@@ -1751,24 +1751,6 @@
                   <button class="preset-chip" type="button" data-quick-mode="upload">Upload</button>
                   <button class="preset-chip" type="button" data-quick-mode="database">DB</button>
                 </div>
-                <div class="deploy-checks">
-                  <label class="check-item" for="deploy-export-db">
-                    <input class="check-item__input" id="deploy-export-db" type="checkbox" checked>
-                    <span class="check-item__label">Export DB</span>
-                  </label>
-                  <label class="check-item" for="deploy-auto-import-db">
-                    <input class="check-item__input" id="deploy-auto-import-db" type="checkbox" checked>
-                    <span class="check-item__label">Tự nhập SQL</span>
-                  </label>
-                  <label class="check-item" for="deploy-auto-env">
-                    <input class="check-item__input" id="deploy-auto-env" type="checkbox" checked>
-                    <span class="check-item__label">Tự sửa .env</span>
-                  </label>
-                  <label class="check-item" for="deploy-backup-before-overwrite">
-                    <input class="check-item__input" id="deploy-backup-before-overwrite" type="checkbox" checked>
-                    <span class="check-item__label">Sao lưu để Rollback</span>
-                  </label>
-                </div>
                 <details class="scaffold-advanced">
                   <summary class="scaffold-advanced__summary">Tùy chọn nâng cao</summary>
                   <div class="scaffold-advanced__body">
@@ -1777,10 +1759,6 @@
                       <input class="field field--compact" id="deploy-project-path" type="text" readonly>
                     </label>
                     <div class="deploy-checks">
-                      <label class="check-item" for="deploy-clean-db">
-                        <input class="check-item__input" id="deploy-clean-db" type="checkbox">
-                        <span class="check-item__label">Xóa bảng cũ</span>
-                      </label>
                       <label class="check-item" for="deploy-include-vendor">
                         <input class="check-item__input" id="deploy-include-vendor" type="checkbox">
                         <span class="check-item__label">Kèm vendor/</span>
@@ -1789,35 +1767,15 @@
                         <input class="check-item__input" id="deploy-incremental" type="checkbox" checked>
                         <span class="check-item__label">Chỉ đẩy file đổi</span>
                       </label>
-                      <label class="check-item" for="deploy-git-only">
-                        <input class="check-item__input" id="deploy-git-only" type="checkbox">
-                        <span class="check-item__label">Lọc theo Git</span>
-                      </label>
-                      <label class="check-item" for="deploy-zip-mode">
-                        <input class="check-item__input" id="deploy-zip-mode" type="checkbox">
-                        <span class="check-item__label">Nén ZIP</span>
-                      </label>
                       <label class="check-item" for="deploy-skip-thumbs">
                         <input class="check-item__input" id="deploy-skip-thumbs" type="checkbox" checked>
                         <span class="check-item__label">Bỏ qua thumbs/ &amp; caches/</span>
-                      </label>
-                      <label class="check-item" for="deploy-clear-cache">
-                        <input class="check-item__input" id="deploy-clear-cache" type="checkbox" checked>
-                        <span class="check-item__label">Xóa cache Host</span>
                       </label>
                     </div>
                     <div class="deploy-grid-2">
                       <label class="form-field" for="deploy-excludes">
                         <span class="form-field__label">Loại trừ thêm</span>
-                        <input class="field field--compact" id="deploy-excludes" type="text" placeholder="public/upload/*, *.zip">
-                      </label>
-                      <label class="form-field" for="deploy-concurrency">
-                        <span class="form-field__label">Luồng upload</span>
-                        <select class="field field--compact" id="deploy-concurrency">
-                          <option class="field__option" value="1">1 luồng</option>
-                          <option class="field__option" value="2">2 luồng</option>
-                          <option class="field__option" value="3">3 luồng</option>
-                        </select>
+                        <textarea class="field field--compact" id="deploy-excludes" rows="3" placeholder="Mỗi mẫu một dòng, ví dụ *.zip"></textarea>
                       </label>
                     </div>
                   </div>
@@ -1879,13 +1837,13 @@
                     <span class="form-field__label">Giao thức</span>
                     <select class="field field--compact" id="deploy-protocol">
                       <option class="field__option" value="ftp">FTP (21)</option>
-                      <option class="field__option" value="ftps">FTPS (TLS)</option>
+                      <option class="field__option" value="ftps" disabled>FTPS (chưa hỗ trợ)</option>
                       <option class="field__option" value="sftp">SFTP (22)</option>
                     </select>
                   </label>
                   <label class="form-field" for="deploy-port">
                     <span class="form-field__label">Port</span>
-                    <input class="field field--compact" id="deploy-port" type="number" min="1" max="65535" value="21">
+                    <input class="field field--compact" id="deploy-port" type="number" min="1" max="65535" placeholder="21">
                   </label>
                   <label class="form-field" for="deploy-host">
                     <span class="form-field__label">Host / IP</span>
@@ -1954,7 +1912,8 @@
                 <span class="status status--running" id="deploy-result-badge">Thành công</span>
               </div>
               <div class="panel__controls filter-strip">
-                <button class="button button--compact" id="deploy-rollback-result-btn" type="button" hidden>Khôi phục file</button>
+                <button class="button button--compact" id="deploy-rollback-result-btn" type="button" hidden>Xem khôi phục</button>
+                <button class="button button--compact" id="deploy-reconcile-result-btn" type="button" hidden>Đối chiếu host</button>
                 <button class="button button--compact" id="deploy-verify-url-btn" type="button">Kiểm tra URL</button>
                 <button class="button button--primary button--compact" id="deploy-open-demo" type="button" hidden>Mở Demo ↗</button>
               </div>
@@ -2725,48 +2684,29 @@
         <button class="button button--quiet button--compact" id="deploy-rollback-close" type="button" aria-label="Đóng">✕</button>
       </header>
       <div class="panel-body">
-        <p class="notice notice--error" id="deploy-rollback-db-warning">Khôi phục chỉ áp dụng cho tệp tin trên host, KHÔNG hoàn tác cơ sở dữ liệu (DB).</p>
         <div class="check-list" id="deploy-rollback-meta"></div>
         <div class="check-list" id="deploy-rollback-blockers" hidden></div>
-        <div class="panel" id="deploy-rollback-drift-panel" hidden>
-          <header class="panel__header">
-            <div class="panel__heading">
-              <h3 class="panel__title">Cảnh báo file đã thay đổi sau deploy</h3>
-            </div>
-          </header>
-          <div class="panel-body">
-            <ul class="activity-list" id="deploy-rollback-drift-list"></ul>
-            <label class="check-item" for="deploy-rollback-allow-drift">
-              <input class="check-item__input" id="deploy-rollback-allow-drift" type="checkbox">
-              <span class="check-item__label">Tôi xác nhận vẫn ghi đè các file đã thay đổi trên host</span>
-            </label>
-          </div>
-        </div>
         <div class="deploy-compare-grid">
           <div class="panel">
             <header class="panel__header">
               <div class="panel__heading">
-                <h3 class="panel__title">File sẽ khôi phục về bản cũ</h3>
+                <h3 class="panel__title" id="deploy-rollback-restore-heading">Tệp có thể khôi phục</h3>
                 <span class="panel__count" id="deploy-rollback-restore-count">0</span>
               </div>
             </header>
             <div class="panel-body">
-              <pre class="exec-log" id="deploy-rollback-restore-list"></pre>
+              <div class="conflict-select-list" id="deploy-rollback-restore-list"></div>
             </div>
           </div>
           <div class="panel">
             <header class="panel__header">
               <div class="panel__heading">
-                <h3 class="panel__title">File mới được tạo trong phiên</h3>
+                <h3 class="panel__title" id="deploy-rollback-new-heading">Tệp được giữ lại</h3>
                 <span class="panel__count" id="deploy-rollback-new-count">0</span>
               </div>
             </header>
             <div class="panel-body">
               <pre class="exec-log" id="deploy-rollback-new-list"></pre>
-              <label class="check-item" for="deploy-rollback-delete-new">
-                <input class="check-item__input" id="deploy-rollback-delete-new" type="checkbox">
-                <span class="check-item__label">Xác nhận xóa luôn các file mới liệt kê ở trên</span>
-              </label>
             </div>
           </div>
         </div>

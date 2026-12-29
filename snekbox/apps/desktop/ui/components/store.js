@@ -1,5 +1,58 @@
 const snekbox = window.SnekBox || (window.SnekBox = {});
 
+snekbox.createPoller = (run, delay) => {
+  let enabled = false;
+  let running = false;
+  let pending = false;
+  let oneShot = false;
+  let timer = null;
+
+  function cancelTimer() {
+    clearTimeout(timer);
+    timer = null;
+  }
+
+  async function tick() {
+    if (!enabled && !oneShot) return;
+    cancelTimer();
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    oneShot = false;
+    try {
+      await run();
+    } finally {
+      running = false;
+      const wait = pending ? 0 : delay;
+      pending = false;
+      if (enabled || oneShot) timer = setTimeout(tick, wait);
+    }
+  }
+
+  return {
+    wake: tick,
+    wakeOnce() {
+      oneShot = true;
+      return tick();
+    },
+    setEnabled(value) {
+      if (enabled === value) return;
+      enabled = value;
+      if (enabled) return tick();
+      else {
+        pending = false;
+        oneShot = false;
+        cancelTimer();
+      }
+    }
+  };
+};
+
+snekbox.windowVisible = !window.__TAURI__;
+snekbox.isWindowVisible = () => snekbox.windowVisible && !document.hidden;
+
 for (const suffix of ['pinned-sites', 'ai-history']) {
   try {
     const current = `snekbox:${suffix}`;

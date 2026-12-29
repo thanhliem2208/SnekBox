@@ -581,8 +581,8 @@ pub async fn assistant_chat(
         .unwrap_or("")
         .trim()
         .to_string();
-    let snap = st.build_snapshot();
     if can_use_remote_llm(&cfg) {
+        let snap = st.build_snapshot();
         let token = CancellationToken::new();
         *st.active_assistant_cancel.write().unwrap() = Some(token.clone());
         let ctx_summary = json!({
@@ -683,6 +683,7 @@ pub async fn apply_profile(
     st: State<'_, AppState>,
     approved: Vec<String>,
 ) -> Result<IpcResponse<Value>, String> {
+    let _settings_write = st.settings_write.lock().await;
     if st.manager.lock().await.active_count() > 0 {
         return Ok(IpcResponse::err("Dừng dịch vụ trước khi nhập profile."));
     }
@@ -713,8 +714,7 @@ pub async fn apply_profile(
         Ok(next) => {
             *st.settings.write().unwrap() = next;
             let _ = st.refresh_health();
-            let snap = st.build_snapshot();
-            st.emit_status(&app);
+            let snap = st.emit_status(&app);
             Ok(IpcResponse::ok(serde_json::to_value(snap).unwrap_or(Value::Null)))
         }
         Err(e) => Ok(IpcResponse::err(e.to_string())),

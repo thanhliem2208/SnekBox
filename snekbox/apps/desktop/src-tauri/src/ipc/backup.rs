@@ -5,11 +5,32 @@ use snekbox_backup::{
     save_backup_schedule, test_restore_backup, update_backup_schedule, verify_backup, BackupEntry,
     BackupSchedule,
 };
-use snekbox_core::IpcResponse;
+use snekbox_core::{IpcResponse, SiteRecord, SnekBoxError};
 use snekbox_database::DatabaseClient;
-use snekbox_storage::{append_activity, load_sites, JobSpec};
+use snekbox_storage::{append_activity, load_sites, JobContext, JobSpec, WorkspacePaths};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
+
+pub(crate) async fn run_backup_job(
+    app: AppHandle,
+    paths: WorkspacePaths,
+    site: SiteRecord,
+    client: Option<DatabaseClient>,
+    kind: String,
+    note: String,
+    retention: usize,
+    job: JobContext,
+) -> snekbox_core::Result<BackupEntry> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_backup(&paths, &site, client.as_ref(), &kind, &note, retention, Some(&job.token), |p| {
+            let percent = p["percent"].as_u64().unwrap_or(0) as u32;
+            let stage = p["stage"].as_str().unwrap_or("");
+            let label = p["label"].as_str().unwrap_or("");
+            job.set_progress(percent, stage, label);
+            let _ = app.emit("backup-progress", p);
+        })
+    }).await.map_err(|error| SnekBoxError::Process(error.to_string()))?
+}
 
 #[tauri::command]
 pub fn backup_list(st: State<'_, AppState>) -> IpcResponse<Vec<BackupEntry>> {
@@ -46,7 +67,7 @@ pub async fn backup_create(
         .map(|n| n as usize)
         .unwrap_or(settings.backup_retention as usize);
 
-    let dedupe = format!("manual-backup:{}", site.name);
+    let dedupe = format!("backup:{}", site.name);
     let (ctx, deduped) = st.job_queue.begin(JobSpec {
         job_type: "backup".into(),
         project: site.name.clone(),
@@ -64,23 +85,8 @@ pub async fn backup_create(
         None
     };
 
-    let app_clone = app.clone();
-    let res = create_backup(
-        &st.paths,
-        &site,
-        db_client.as_ref(),
-        &btype,
-        &note,
-        retention,
-        Some(&ctx.token),
-        |p| {
-            let pct = p["percent"].as_u64().unwrap_or(0) as u32;
-            let stage = p["stage"].as_str().unwrap_or("");
-            let msg = p["label"].as_str().unwrap_or("");
-            ctx.set_progress(pct, stage, msg);
-            let _ = app_clone.emit("backup-progress", p);
-        },
-    );
+    let site_name = site.name.clone();
+    let res = run_backup_job(app, st.paths.clone(), site, db_client, btype, note, retention, ctx.clone()).await;
     match res {
         Ok(entry) => {
             st.job_queue.finish_ok(&ctx.job_id, &dedupe);
@@ -88,7 +94,7 @@ pub async fn backup_create(
                 &st.paths.activity_file(),
                 "backup",
                 &format!("Tạo backup ({})", entry.backup_type),
-                &site.name,
+                &site_name,
                 "ok",
                 "",
             );
@@ -239,7 +245,7 @@ pub async fn backup_schedule_run_now(
             .map(|i| schedule.items[i].retention)
             .unwrap_or(settings.backup_retention as usize);
 
-        let dedupe = format!("manual-backup:{}", site.name);
+        let dedupe = format!("backup:{}", site.name);
         let (ctx, deduped) = st.job_queue.begin(JobSpec {
             job_type: "backup".into(),
             project: site.name.clone(),
@@ -253,28 +259,21 @@ pub async fn backup_schedule_run_now(
             continue;
         }
         let client_opt = if btype != "source" && !site.db_name.is_empty() {
-            db_client.as_ref()
+            db_client.clone()
         } else {
             None
         };
-        let app_clone = app.clone();
         let now_iso = Utc::now().to_rfc3339();
-        match create_backup(
-            &st.paths,
-            site,
+        match run_backup_job(
+            app.clone(),
+            st.paths.clone(),
+            site.clone(),
             client_opt,
-            &btype,
-            "Chạy lịch ngay",
+            btype,
+            "Chạy lịch ngay".into(),
             retention,
-            Some(&ctx.token),
-            |p| {
-                let pct = p["percent"].as_u64().unwrap_or(0) as u32;
-                let stage = p["stage"].as_str().unwrap_or("");
-                let msg = p["label"].as_str().unwrap_or("");
-                ctx.set_progress(pct, stage, msg);
-                let _ = app_clone.emit("backup-progress", p);
-            },
-        ) {
+            ctx.clone(),
+        ).await {
             Ok(entry) => {
                 st.job_queue.finish_ok(&ctx.job_id, &dedupe);
                 if let Some(idx) = item_idx {

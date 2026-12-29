@@ -1,17 +1,29 @@
 use crate::AppState;
-use tauri::{AppHandle, Manager, WindowEvent};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+
+pub fn emit_window_visibility(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let Some(window) = app.get_webview_window("main") else { return };
+    let visible = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+    if state.window_visible.swap(visible, Ordering::SeqCst) != visible {
+        let _ = app.emit("window-visibility", visible);
+    }
+}
 
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        emit_window_visibility(app);
     }
 }
 
 pub fn hide_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
+        emit_window_visibility(app);
     }
 }
 

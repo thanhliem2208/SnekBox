@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::thread::JoinHandle;
 use std::sync::OnceLock;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -162,6 +164,103 @@ pub fn parse_tsv(raw: &str) -> (Vec<String>, Vec<Vec<String>>) {
     (columns, rows)
 }
 
+fn drain_database_stderr(child: &mut Child) -> JoinHandle<io::Result<String>> {
+    let mut stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        let mut message = Vec::new();
+        (&mut stderr).take(16 * 1024).read_to_end(&mut message)?;
+        io::copy(&mut stderr, &mut io::sink())?;
+        Ok(String::from_utf8_lossy(&message).trim().to_owned())
+    })
+}
+
+fn finish_database_command<T>(
+    child: &mut Child,
+    stderr: JoinHandle<io::Result<String>>,
+    result: Result<T>,
+    operation: &str,
+) -> Result<T> {
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let message = stderr.join().map_err(|_| SnekBoxError::Process("Không đọc được stderr của database.".into()))?;
+    let status = status?;
+    let value = result?;
+    let message = message?;
+    if !status.success() {
+        return Err(SnekBoxError::Service(if message.is_empty() {
+            format!("{} thất bại (mã {:?}).", operation, status.code())
+        } else {
+            message
+        }));
+    }
+    Ok(value)
+}
+
+fn read_query_preview(mut input: impl BufRead, limit: usize) -> io::Result<QueryResult> {
+    const ROW_BYTES: usize = 64 * 1024;
+    let mut result = QueryResult {
+        columns: Vec::new(), rows: Vec::new(), row_count: 0, truncated: false,
+        duration_ms: 0, raw: String::new(),
+    };
+    let mut line = Vec::new();
+    let mut clipped = false;
+    let mut has_columns = false;
+    let mut preview_chars = 0;
+    loop {
+        let chunk = input.fill_buf()?;
+        let newline = chunk.iter().position(|byte| *byte == b'\n');
+        let consumed = newline.map_or(chunk.len(), |i| i + 1);
+        let content_len = newline.unwrap_or(consumed);
+        let keep = content_len.min(ROW_BYTES - line.len());
+        line.extend_from_slice(&chunk[..keep]);
+        clipped |= keep < content_len;
+        input.consume(consumed);
+        if newline.is_none() && consumed != 0 { continue; }
+        if line.last() == Some(&b'\r') { line.pop(); }
+        if !line.is_empty() {
+            let is_row = has_columns;
+            if !has_columns || result.row_count < limit {
+                if clipped {
+                    if let Err(error) = std::str::from_utf8(&line) {
+                        if error.error_len().is_none() { line.truncate(error.valid_up_to()); }
+                    }
+                }
+                let text = String::from_utf8_lossy(&line);
+                if preview_chars < 8000 {
+                    if !result.raw.is_empty() {
+                        result.raw.push('\n');
+                        preview_chars += 1;
+                    }
+                    for character in text.chars().take(8000 - preview_chars) {
+                        result.raw.push(character);
+                        preview_chars += 1;
+                    }
+                }
+                let mut fields = text.split('\t').map(str::to_owned).collect::<Vec<_>>();
+                if clipped {
+                    if let Some(last) = fields.last_mut() { last.push('…'); }
+                    result.truncated = true;
+                }
+                if !has_columns {
+                    result.columns = fields;
+                    has_columns = true;
+                } else {
+                    result.rows.push(fields);
+                }
+            } else {
+                result.truncated = true;
+            }
+            if is_row { result.row_count += 1; }
+        }
+        line.clear();
+        clipped = false;
+        if consumed == 0 { break; }
+    }
+    Ok(result)
+}
+
 pub fn connection_options(
     paths: &WorkspacePaths,
     settings: &Settings,
@@ -218,6 +317,7 @@ pub fn connection_options(
     })
 }
 
+#[derive(Clone)]
 pub struct DatabaseClient {
     pub opts: DatabaseConnectionOptions,
 }
@@ -348,14 +448,12 @@ impl DatabaseClient {
     }
 
     pub fn query_read_only(&self, name: &str, sql: &str) -> Result<String> {
-        let valid_db = validate_db_name(name)?;
-        let valid_sql = validate_read_only_sql(sql)?;
-        let raw = self.run_sql_text(Some(&valid_db), &valid_sql, false)?;
-        let lines: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
-        let mut truncated = lines.len() > 31;
-        let mut text = lines[..lines.len().min(31)].join("\n");
+        let result = self.execute_query(name, sql, false, 30)?;
+        let mut truncated = result.truncated;
+        let mut text = result.raw;
         if text.len() > 4000 {
-            text.truncate(4000);
+            let boundary = (0..=4000).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+            text.truncate(boundary);
             truncated = true;
         }
         if truncated {
@@ -385,21 +483,15 @@ impl DatabaseClient {
             validate_read_only_sql(trimmed)?
         };
         let started = Instant::now();
-        let raw = self.run_sql_text(Some(&valid_db), &query_to_run, false)?;
-        let duration_ms = started.elapsed().as_millis() as u64;
-        let (columns, rows) = parse_tsv(&raw);
-        let row_count = rows.len();
-        let truncated = row_count > limit;
-        let limited_rows = rows.into_iter().take(limit).collect();
-        let raw_preview: String = raw.chars().take(8000).collect();
-        Ok(QueryResult {
-            columns,
-            rows: limited_rows,
-            row_count,
-            truncated,
-            duration_ms,
-            raw: raw_preview,
-        })
+        let args = ["--batch".into(), "--quick".into(), valid_db, "-e".into(), query_to_run];
+        let mut child = self.build_cmd(&self.opts.client_exe, &args)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let stderr = drain_database_stderr(&mut child);
+        let stdout = child.stdout.take().unwrap();
+        let result = read_query_preview(BufReader::new(stdout), limit).map_err(SnekBoxError::from);
+        let mut result = finish_database_command(&mut child, stderr, result, "Truy vấn database")?;
+        result.duration_ms = started.elapsed().as_millis() as u64;
+        Ok(result)
     }
 
     pub fn create(&self, name: &str) -> Result<String> {
@@ -440,26 +532,27 @@ impl DatabaseClient {
     where
         F: FnMut(u64),
     {
-        let valid = validate_db_name(name)?;
+        self.export_database_checked(name, destination, mode, |bytes| {
+            if bytes > 0 { on_progress(bytes); }
+            Ok(())
+        })
+    }
+
+    pub fn export_database_checked<F>(
+        &self,
+        name: &str,
+        destination: &Path,
+        mode: &str,
+        mut on_progress: F,
+    ) -> Result<(PathBuf, u64)>
+    where
+        F: FnMut(u64) -> Result<()>,
+    {
+        let mut cmd = self.dump_command(name, mode)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
         }
         let temp = destination.with_extension("sql.part");
-        let mut args = vec!["--single-transaction".to_string()];
-        match mode {
-            "schema" => {
-                args.push("--no-data".to_string());
-                args.push("--databases".to_string());
-            }
-            "data" => args.push("--no-create-info".to_string()),
-            _ => args.push("--databases".to_string()),
-        }
-        args.push(valid);
-
-        let mut cmd = self.build_cmd(&self.opts.dump_exe, &args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             SnekBoxError::Service(format!(
                 "Không chạy được công cụ dump ({}): {}",
@@ -468,44 +561,110 @@ impl DatabaseClient {
             ))
         })?;
 
+        let stderr = drain_database_stderr(&mut child);
         let mut bytes_written = 0u64;
         let copy_res = (|| -> Result<()> {
             let mut stdout = child.stdout.take().unwrap();
             let mut out = File::create(&temp)?;
             let mut buf = [0u8; 64 * 1024];
             loop {
+                on_progress(bytes_written)?;
                 let n = stdout.read(&mut buf)?;
                 if n == 0 {
                     break;
                 }
                 out.write_all(&buf[..n])?;
                 bytes_written += n as u64;
-                on_progress(bytes_written);
             }
             out.sync_all()?;
             Ok(())
         })();
 
-        let status = child.wait()?;
-        let mut stderr_text = String::new();
-        if let Some(mut err_stream) = child.stderr.take() {
-            let _ = err_stream.read_to_string(&mut stderr_text);
-        }
-
-        if copy_res.is_err() || !status.success() {
+        if let Err(error) = finish_database_command(&mut child, stderr, copy_res, "Xuất database") {
             let _ = fs::remove_file(&temp);
-            if let Err(e) = copy_res {
-                return Err(e);
-            }
-            return Err(SnekBoxError::Service(if stderr_text.trim().is_empty() {
-                format!("Xuất database thất bại (mã {:?}).", status.code())
-            } else {
-                stderr_text.trim().to_string()
-            }));
+            return Err(error);
         }
 
         fs::rename(&temp, destination)?;
         Ok((destination.to_path_buf(), bytes_written))
+    }
+
+    fn dump_command(&self, name: &str, mode: &str) -> Result<Command> {
+        let mut args = vec!["--single-transaction".to_owned()];
+        match mode {
+            "schema" => args.extend(["--no-data".to_owned(), "--databases".to_owned()]),
+            "data" => args.push("--no-create-info".to_owned()),
+            _ => args.push("--databases".to_owned()),
+        }
+        args.push(validate_db_name(name)?);
+        let mut command = self.build_cmd(&self.opts.dump_exe, &args);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        Ok(command)
+    }
+
+    pub async fn export_database_cancellable(
+        &self,
+        name: &str,
+        destination: &Path,
+        mode: &str,
+        cancel: &CancellationToken,
+    ) -> Result<u64> {
+        let command = self.dump_command(name, mode)?;
+        Self::write_cancellable_dump(command, destination, cancel).await
+    }
+
+    async fn write_cancellable_dump(command: Command, destination: &Path, cancel: &CancellationToken) -> Result<u64> {
+        let cancelled = || SnekBoxError::Process("Đã hủy xuất cơ sở dữ liệu.".into());
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        tokio::fs::create_dir_all(parent).await?;
+        let temp = tempfile::Builder::new().suffix(".sql.part").tempfile_in(parent)?.into_temp_path();
+        let mut output = tokio::fs::File::create(temp.to_path_buf()).await?;
+        let mut child = tokio::process::Command::from(command).kill_on_drop(true).spawn()?;
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let capture_stderr = async {
+            use tokio::io::AsyncReadExt;
+            let mut message = Vec::new();
+            (&mut stderr).take(16 * 1024).read_to_end(&mut message).await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+            Ok::<_, io::Error>(message)
+        };
+        let captured = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(cancelled()),
+            result = async { tokio::try_join!(tokio::io::copy(&mut stdout, &mut output), capture_stderr, child.wait()) } => {
+                result.map_err(SnekBoxError::from)
+            }
+        };
+        let (bytes, message, status) = match captured {
+            Ok(captured) => captured,
+            Err(error) => {
+                let _ = child.kill().await;
+                return Err(error);
+            }
+        };
+        if !status.success() {
+            let message = String::from_utf8_lossy(&message);
+            return Err(SnekBoxError::Service(if message.trim().is_empty() {
+                format!("Xuất database thất bại (mã {:?}).", status.code())
+            } else {
+                message.trim().to_owned()
+            }));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(cancelled()),
+            result = output.sync_all() => result?,
+        }
+        drop(output);
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        temp.persist_noclobber(destination).map_err(|error| error.error)?;
+        Ok(bytes)
     }
 
     pub fn backup<F>(&self, name: &str, destination: &Path, on_progress: F) -> Result<(PathBuf, u64)>
@@ -532,6 +691,7 @@ impl DatabaseClient {
             SnekBoxError::Service(format!("Không chạy được client import: {}", e))
         })?;
 
+        let stderr = drain_database_stderr(&mut child);
         let mut sent = 0u64;
         let write_res = (|| -> Result<()> {
             let mut stdin = child.stdin.take().unwrap();
@@ -555,21 +715,9 @@ impl DatabaseClient {
             Ok(())
         })();
 
-        let status = child.wait()?;
-        let mut stderr_text = String::new();
-        if let Some(mut err_stream) = child.stderr.take() {
-            let _ = err_stream.read_to_string(&mut stderr_text);
-        }
-
-        if write_res.is_err() || !status.success() {
-            if let Err(e) = write_res {
-                return Err(e);
-            }
-            return Err(SnekBoxError::Service(if stderr_text.trim().is_empty() {
-                format!("Import SQL thất bại (mã {:?}).", status.code())
-            } else {
-                stderr_text.trim().to_string()
-            }));
+        finish_database_command(&mut child, stderr, write_res, "Import SQL")?;
+        if sent < total {
+            return Err(SnekBoxError::Service("Database đã đóng luồng trước khi đọc hết tệp SQL.".into()));
         }
         Ok(sent)
     }
@@ -792,6 +940,71 @@ impl DatabaseClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancelling_a_stalled_database_export_removes_the_partial_dump() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("dump.sql");
+        fs::write(&target, "existing dump").unwrap();
+        let mut command = Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.WriteLine(('x' * 131072)); Start-Sleep -Seconds 60"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let token = CancellationToken::new();
+        let output = target.clone();
+        let job_token = token.clone();
+        let task = tokio::spawn(async move { DatabaseClient::write_cancellable_dump(command, &output, &job_token).await });
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                if fs::read_dir(directory.path()).unwrap().filter_map(|entry| entry.ok()).any(|entry| {
+                    entry.path() != target && entry.metadata().is_ok_and(|meta| meta.len() > 0)
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        token.cancel();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap().unwrap_err();
+        assert!(error.to_string().contains("Đã hủy"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "existing dump");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn query_preview_counts_rows_and_limits_retained_output() {
+        let mut input = String::from("col\n");
+        input.push_str(&"a".repeat(65535));
+        input.push_str("ế\n");
+        input.push_str(&"x\n".repeat(99_999));
+        for limit in [0, 200, 201] {
+            let result = read_query_preview(BufReader::new(input.as_bytes()), limit).unwrap();
+            assert_eq!(result.columns, ["col"]);
+            assert_eq!(result.row_count, 100_000);
+            assert_eq!(result.rows.len(), limit);
+            assert!(result.truncated);
+            if limit > 0 {
+                assert!(result.rows[0][0].ends_with('…'));
+                assert!(!result.rows[0][0].contains('�'));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn database_stderr_is_drained_while_stdout_is_read() {
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::Error.Write(('e' * 131072)); [Console]::Out.WriteLine('ready')"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = drain_database_stderr(&mut child);
+        let mut text = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+        finish_database_command(&mut child, stderr, Ok(()), "Test database").unwrap();
+        assert_eq!(text.trim(), "ready");
+    }
 
     #[test]
     fn validates_db_names_and_readonly_sql() {

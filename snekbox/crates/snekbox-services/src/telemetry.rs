@@ -3,15 +3,16 @@ use chrono::Utc;
 use snekbox_core::{
     CpuMetrics, DiskMetrics, PortConflict, RamMetrics, StorageStats, SystemMetrics,
 };
-use snekbox_storage::{safe_dir_size, WorkspacePaths};
+use snekbox_storage::{dir_size_estimate, WorkspacePaths};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, CpuRefreshKind, MemoryRefreshKind};
 
 #[derive(Default)]
 struct StorageCache {
+    root: PathBuf,
     at: Option<Instant>,
     data: Option<StorageStats>,
 }
@@ -21,7 +22,7 @@ pub struct ProcMetric {
     pub pid: u32,
     pub name: String,
     pub ram_bytes: u64,
-    pub cpu_sec: f64,
+    pub cpu_percent: Option<f64>,
 }
 
 fn system_handle() -> &'static Mutex<System> {
@@ -76,7 +77,12 @@ pub fn get_system_metrics(root_path: &Path) -> SystemMetrics {
 }
 
 fn get_disk_metrics(root_path: &Path) -> DiskMetrics {
-    let disks = Disks::new_with_refreshed_list();
+    static DISKS: OnceLock<Mutex<Option<(Instant, Disks)>>> = OnceLock::new();
+    let mut cache = DISKS.get_or_init(|| Mutex::new(None)).lock().unwrap();
+    if cache.as_ref().is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30)) {
+        *cache = Some((Instant::now(), Disks::new_with_refreshed_list()));
+    }
+    let disks = &cache.as_ref().unwrap().1;
     let root_lower = root_path.to_string_lossy().to_ascii_lowercase();
     let chosen = disks
         .iter()
@@ -113,27 +119,33 @@ fn get_disk_metrics(root_path: &Path) -> DiskMetrics {
 }
 
 pub fn get_storage_stats(paths: &WorkspacePaths, force: bool) -> StorageStats {
-    {
-        let cache = storage_cache().lock().unwrap();
-        if !force {
-            if let (Some(at), Some(ref data)) = (cache.at, &cache.data) {
-                if at.elapsed() < Duration::from_secs(60) {
-                    return data.clone();
-                }
+    let requested_at = Instant::now();
+    let mut cache = storage_cache().lock().unwrap();
+    if cache.root == paths.root {
+        if let (Some(at), Some(data)) = (cache.at, &cache.data) {
+            if at >= requested_at || (!force && at.elapsed() < Duration::from_secs(60)) {
+                return data.clone();
             }
         }
     }
-    let db_bytes = safe_dir_size(&paths.data.join("mariadb"), 25_000)
-        .saturating_add(safe_dir_size(&paths.data.join("mysql"), 25_000));
-    let stats = StorageStats {
-        www_bytes: safe_dir_size(&paths.www, 25_000),
-        database_bytes: db_bytes,
-        backups_bytes: safe_dir_size(&paths.backups, 25_000),
-        logs_bytes: safe_dir_size(&paths.logs, 25_000),
-        cache_bytes: safe_dir_size(&paths.runtime, 25_000),
-        measured_at: Utc::now().to_rfc3339(),
+    let mut estimated = false;
+    let mut measure = |path: &Path| {
+        let (bytes, partial) = dir_size_estimate(path, 25_000);
+        estimated |= partial;
+        bytes
     };
-    let mut cache = storage_cache().lock().unwrap();
+    let db_bytes = measure(&paths.data.join("mariadb"))
+        .saturating_add(measure(&paths.data.join("mysql")));
+    let stats = StorageStats {
+        www_bytes: measure(&paths.www),
+        database_bytes: db_bytes,
+        backups_bytes: measure(&paths.backups),
+        logs_bytes: measure(&paths.logs),
+        cache_bytes: measure(&paths.runtime),
+        measured_at: Utc::now().to_rfc3339(),
+        estimated,
+    };
+    cache.root = paths.root.clone();
     cache.at = Some(Instant::now());
     cache.data = Some(stats.clone());
     stats
@@ -144,7 +156,18 @@ pub fn get_process_metrics(pids: &[u32]) -> HashMap<u32, ProcMetric> {
         return HashMap::new();
     }
     let target: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
-    let mut sys = System::new();
+    static PROCESSES: OnceLock<Mutex<System>> = OnceLock::new();
+    let mut sys = PROCESSES.get_or_init(|| Mutex::new(System::new())).lock().unwrap();
+    if sys.processes().len() > 128 {
+        *sys = System::new();
+    }
+    if sys.cpus().is_empty() {
+        sys.refresh_cpu_list(CpuRefreshKind::nothing().with_cpu_usage());
+    }
+    let cores = sys.cpus().len().max(1) as f64;
+    let previous: HashMap<_, _> = target.iter().filter_map(|pid| {
+        sys.process(*pid).map(|p| (*pid, p.start_time()))
+    }).collect();
     sys.refresh_processes_specifics(
         ProcessesToUpdate::Some(&target),
         true,
@@ -159,7 +182,8 @@ pub fn get_process_metrics(pids: &[u32]) -> HashMap<u32, ProcMetric> {
                     pid: *raw_pid,
                     name: proc_info.name().to_string_lossy().into_owned(),
                     ram_bytes: proc_info.memory(),
-                    cpu_sec: proc_info.run_time() as f64,
+                    cpu_percent: previous.get(&proc_info.pid()).filter(|&&start| start == proc_info.start_time())
+                        .map(|_| (f64::from(proc_info.cpu_usage()) / cores).clamp(0.0, 100.0)),
                 },
             );
         }
@@ -182,16 +206,17 @@ pub fn get_port_conflicts(ports: &[u16]) -> Vec<PortConflict> {
     if matches.is_empty() {
         return Vec::new();
     }
-    let pids: Vec<u32> = matches.iter().map(|m| m.pid).collect();
-    let proc_map = get_process_metrics(&pids);
+    let pids: Vec<Pid> = matches.iter().map(|m| Pid::from_u32(m.pid)).collect();
+    let mut names = System::new();
+    names.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, ProcessRefreshKind::nothing());
     matches
         .into_iter()
         .map(|m| PortConflict {
             port: m.port,
             pid: m.pid,
-            process_name: proc_map
-                .get(&m.pid)
-                .map(|p| p.name.clone())
+            process_name: names
+                .process(Pid::from_u32(m.pid))
+                .map(|p| p.name().to_string_lossy().into_owned())
                 .unwrap_or_default(),
         })
         .collect()

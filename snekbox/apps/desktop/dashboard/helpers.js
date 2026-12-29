@@ -60,6 +60,7 @@ export const computeCpuPercent = (curr, prev, nowMs, cores) => {
   if (typeof curr.cpuPercent === 'number' && Number.isFinite(curr.cpuPercent)) {
     return Math.min(100, Math.max(0, curr.cpuPercent));
   }
+  if (Object.hasOwn(curr, 'cpuPercent')) return null;
   if (!prev || !curr.pid || prev.pid !== curr.pid) return null;
   if (curr.cpuSec == null || prev.cpuSec == null) return null;
   if (typeof nowMs !== 'number' || typeof prev.now !== 'number' || nowMs <= prev.now) return null;

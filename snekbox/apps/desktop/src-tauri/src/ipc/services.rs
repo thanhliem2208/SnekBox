@@ -4,7 +4,10 @@ use snekbox_services::{
     apply_post_install, download_archive, ensure_apache_deps, install_phar, install_zip,
     is_service_installed,
 };
-use snekbox_storage::{append_activity, logger::read_log_tail};
+use snekbox_storage::{
+    append_activity,
+    logger::{read_log_tail, read_service_log_delta, ServiceLogCursor, ServiceLogDelta},
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -211,7 +214,30 @@ pub fn logs(st: State<'_, AppState>, id: String, count: Option<usize>) -> IpcRes
         Err(e) => return IpcResponse::err(e.to_string()),
     };
     let file = resolve_log_file(&st, &clean_id);
-    IpcResponse::ok(read_log_tail(&file, count.unwrap_or(100).clamp(1, 500)))
+    let lines = read_log_tail(&file, count.unwrap_or(100).clamp(1, 500));
+    snekbox_storage::performance::record(|metrics| metrics.log_bytes += lines.iter().map(|line| line.len() as u64).sum::<u64>());
+    IpcResponse::ok(lines)
+}
+
+#[tauri::command]
+pub async fn logs_since(
+    st: State<'_, AppState>,
+    id: String,
+    cursor: Option<ServiceLogCursor>,
+    count: Option<usize>,
+) -> Result<IpcResponse<ServiceLogDelta>, String> {
+    let clean_id = match valid_service_id(&id) {
+        Ok(id) => id,
+        Err(error) => return Ok(IpcResponse::err(error.to_string())),
+    };
+    let path = resolve_log_file(&st, &clean_id);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        read_service_log_delta(&path, cursor.as_ref(), count.unwrap_or(100).clamp(1, 800))
+    }).await.map_err(|error| error.to_string())?;
+    if let Ok(delta) = &result {
+        snekbox_storage::performance::record(|metrics| metrics.log_bytes += delta.content_bytes());
+    }
+    Ok(IpcResponse::from_result(result))
 }
 
 #[tauri::command]

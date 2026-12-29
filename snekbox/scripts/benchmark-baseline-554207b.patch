@@ -1,0 +1,532 @@
+diff --git a/snekbox/apps/desktop/src-tauri/src/ipc/projects.rs b/snekbox/apps/desktop/src-tauri/src/ipc/projects.rs
+index b615b98..82a67f1 100644
+--- a/snekbox/apps/desktop/src-tauri/src/ipc/projects.rs
++++ b/snekbox/apps/desktop/src-tauri/src/ipc/projects.rs
+@@ -844,13 +844,17 @@ pub fn project_logs_read(st: State<'_, AppState>, value: Value) -> IpcResponse<V
+     let cursors = value
+         .get("cursors")
+         .and_then(|v| serde_json::from_value(v.clone()).ok());
+-    IpcResponse::from_result(analyze_project_logs(
++    let result = analyze_project_logs(
+         &st.paths,
+         site,
+         &all_sites,
+         cursors.as_ref(),
+         mode,
+-    ))
++    );
++    if let Ok(data) = &result {
++        snekbox_storage::performance::record_project_log_payload(data);
++    }
++    IpcResponse::from_result(result)
+ }
+ 
+ #[tauri::command]
+diff --git a/snekbox/apps/desktop/src-tauri/src/ipc/services.rs b/snekbox/apps/desktop/src-tauri/src/ipc/services.rs
+index 95dfcdb..87e60ff 100644
+--- a/snekbox/apps/desktop/src-tauri/src/ipc/services.rs
++++ b/snekbox/apps/desktop/src-tauri/src/ipc/services.rs
+@@ -211,7 +211,9 @@ pub fn logs(st: State<'_, AppState>, id: String, count: Option<usize>) -> IpcRes
+         Err(e) => return IpcResponse::err(e.to_string()),
+     };
+     let file = resolve_log_file(&st, &clean_id);
+-    IpcResponse::ok(read_log_tail(&file, count.unwrap_or(100).clamp(1, 500)))
++    let lines = read_log_tail(&file, count.unwrap_or(100).clamp(1, 500));
++    snekbox_storage::performance::record(|metrics| metrics.log_bytes += lines.iter().map(|line| line.len() as u64).sum::<u64>());
++    IpcResponse::ok(lines)
+ }
+ 
+ #[tauri::command]
+diff --git a/snekbox/apps/desktop/src-tauri/src/ipc/telemetry.rs b/snekbox/apps/desktop/src-tauri/src/ipc/telemetry.rs
+index 01a76d0..9acf61c 100644
+--- a/snekbox/apps/desktop/src-tauri/src/ipc/telemetry.rs
++++ b/snekbox/apps/desktop/src-tauri/src/ipc/telemetry.rs
+@@ -9,6 +9,36 @@ use snekbox_services::{
+ use snekbox_storage::{clear_activities, list_activities};
+ use std::collections::HashMap;
+ use tauri::State;
++use std::path::PathBuf;
++use std::time::Duration;
++use snekbox_storage::{performance, write_json_atomic};
++
++pub(crate) fn start_benchmark_report(directory: PathBuf) {
++    let pid = std::process::id();
++    let file = directory.join(format!("snekbox-counters-{pid}.json"));
++    tauri::async_runtime::spawn(async move {
++        loop {
++            let file = file.clone();
++            let write = tauri::async_runtime::spawn_blocking(move || {
++                write_json_atomic(&file, &serde_json::json!({
++                    "processId": pid,
++                    "timestampMs": chrono::Utc::now().timestamp_millis(),
++                    "metrics": performance::snapshot()
++                }), false)
++            }).await;
++            if let Err(error) = write.map_err(|error| error.to_string()).and_then(|result| result.map_err(|error| error.to_string())) {
++                eprintln!("Không ghi được bộ đếm benchmark: {error}");
++                break;
++            }
++            tokio::time::sleep(Duration::from_secs(2)).await;
++        }
++    });
++}
++
++#[tauri::command]
++pub fn benchmark_view_ready(milliseconds: f64, startup: bool) {
++    performance::record_view(milliseconds, startup);
++}
+ 
+ #[tauri::command]
+ pub fn telemetry_system(st: State<'_, AppState>) -> IpcResponse<SystemMetrics> {
+@@ -81,7 +111,9 @@ pub fn jobs_list(st: State<'_, AppState>) -> IpcResponse<Vec<JobRecord>> {
+ 
+ #[tauri::command]
+ pub fn jobs_logs(st: State<'_, AppState>, id: String) -> IpcResponse<Vec<String>> {
+-    IpcResponse::ok(st.job_queue.get_logs(&id))
++    let lines = st.job_queue.get_logs(&id);
++    performance::record(|metrics| metrics.log_bytes += lines.iter().map(|line| line.len() as u64).sum::<u64>());
++    IpcResponse::ok(lines)
+ }
+ 
+ #[tauri::command]
+diff --git a/snekbox/apps/desktop/src-tauri/src/lib.rs b/snekbox/apps/desktop/src-tauri/src/lib.rs
+index 7b59449..631a564 100644
+--- a/snekbox/apps/desktop/src-tauri/src/lib.rs
++++ b/snekbox/apps/desktop/src-tauri/src/lib.rs
+@@ -1,3 +1,4 @@
++use snekbox_storage::performance;
+ pub mod desktop;
+ pub mod ipc;
+ 
+@@ -393,13 +394,24 @@ fn hosts_file_path() -> PathBuf {
+ }
+ 
+ pub fn run() {
+-    tauri::Builder::default()
++    let benchmark_dir = std::env::var_os("SNEKBOX_BENCHMARK_DIR").filter(|path| !path.is_empty()).map(PathBuf::from);
++    let builder = tauri::Builder::default();
++    let builder = if benchmark_dir.is_some() {
++        performance::enable();
++        builder.append_invoke_initialization_script("window.__SNEKBOX_BENCHMARK__ = true;")
++    } else {
++        builder
++    };
++    builder
+         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+             show_main_window(app);
+         }))
+         .plugin(tauri_plugin_dialog::init())
+         .plugin(tauri_plugin_opener::init())
+-        .setup(|app| {
++        .setup(move |app| {
++            if let Some(directory) = benchmark_dir {
++                ipc::telemetry::start_benchmark_report(directory);
++            }
+             let handle = app.handle().clone();
+             let ws_root = resolve_workspace_root();
+             let bundled_root = resolve_bundled_root(&handle);
+@@ -772,7 +784,8 @@ pub fn run() {
+         .on_window_event(|window, event| {
+             handle_close_requested(window.app_handle(), event);
+         })
+-        .invoke_handler(tauri::generate_handler![
++        .invoke_handler({
++            let handler = tauri::generate_handler![
+             ipc::state::state,
+             ipc::state::health,
+             ipc::state::reload_registry,
+@@ -953,7 +966,16 @@ pub fn run() {
+             ipc::devtools::apply_profile,
+             ipc::devtools::check_update,
+             ipc::devtools::install_update,
+-        ])
++            ipc::telemetry::benchmark_view_ready,
++            ];
++            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
++                let command = invoke.message.command();
++                if !command.starts_with("benchmark_") {
++                    performance::record(|metrics| *metrics.ipc_calls.entry(command.to_owned()).or_default() += 1);
++                }
++                handler(invoke)
++            }
++        })
+         .run(tauri::generate_context!())
+         .expect("error while running SnekBox desktop application");
+ }
+diff --git a/snekbox/apps/desktop/ui/app.js b/snekbox/apps/desktop/ui/app.js
+index 9383478..e01c4fe 100644
+--- a/snekbox/apps/desktop/ui/app.js
++++ b/snekbox/apps/desktop/ui/app.js
+@@ -84,8 +84,15 @@
+     }).filter(Boolean));
+   }
+ 
+-  function showView(name) {
++  const benchmarkEnabled = window.__SNEKBOX_BENCHMARK__ === true;
++  let navigationVersion = 0;
++
++  function showView(name, startup = false) {
+     const target = document.querySelector(`#view-${name}`) ? name : 'dashboard';
++    const previous = snekbox.state.activeView;
++    const version = ++navigationVersion;
++    const started = benchmarkEnabled && !startup ? performance.now() : 0;
++    let viewReady;
+     if (snekbox.state.activeView === 'settings' && target !== 'settings') snekbox.modules.settings?.cancelThemePreview();
+     document.body.removeAttribute('data-mobile-nav');
+     document.querySelector('#mobile-nav-toggle')?.setAttribute('aria-expanded', 'false');
+@@ -103,29 +110,38 @@
+     });
+ 
+     if (target === 'dashboard') {
+-      snekbox.modules.dashboard?.refresh(false);
++      viewReady = snekbox.modules.dashboard?.refresh(false);
+       snekbox.modules.dashboard?.startPolling();
+       window.dispatchEvent(new CustomEvent('devtool-dashboard-show'));
+     } else {
+       snekbox.modules.dashboard?.stopPolling();
+     }
+-    if (target === 'services') snekbox.modules.services?.onShow();
+-    if (target === 'sites') snekbox.modules.projects?.render();
+-    if (target === 'databases') snekbox.modules.database?.loadDatabases();
+-    if (target === 'backup') snekbox.modules.backup?.loadBackups();
+-    if (target === 'nasani') snekbox.modules.nasani?.populateSites();
+-    if (target === 'multilang') snekbox.modules.multilang?.initView();
+-    if (target === 'deploy') snekbox.modules.deploy?.initView();
+-    if (target === 'terminal') snekbox.modules.terminal?.populateSites();
+-    if (target === 'git') snekbox.modules.git?.refresh();
+-    if (target === 'settings') snekbox.modules.settings?.fillSettings();
+-    if (target === 'logs') snekbox.modules.logs?.loadLogs();
++    if (target === 'services') viewReady = snekbox.modules.services?.onShow();
++    if (target === 'sites') viewReady = snekbox.modules.projects?.render();
++    if (target === 'databases') viewReady = snekbox.modules.database?.loadDatabases();
++    if (target === 'backup') viewReady = snekbox.modules.backup?.loadBackups();
++    if (target === 'nasani') viewReady = snekbox.modules.nasani?.populateSites();
++    if (target === 'multilang') viewReady = snekbox.modules.multilang?.initView();
++    if (target === 'deploy') viewReady = snekbox.modules.deploy?.initView();
++    if (target === 'terminal') viewReady = snekbox.modules.terminal?.populateSites();
++    if (target === 'git') viewReady = snekbox.modules.git?.refresh();
++    if (target === 'settings') viewReady = snekbox.modules.settings?.fillSettings();
++    if (target === 'logs') viewReady = snekbox.modules.logs?.loadLogs();
+     snekbox.modules.logs?.syncPolling();
+ 
+     if (target !== 'project-detail' && snekbox.state.current?.settings && snekbox.state.current.settings.lastView !== target) {
+       snekbox.state.current.settings.lastView = target;
+       window.api.setSettings({ lastView: target }).catch(() => {});
+     }
++    if (benchmarkEnabled && (startup || previous !== target) && !document.hidden) {
++      Promise.resolve(viewReady).then(() => {
++        requestAnimationFrame(() => requestAnimationFrame(() => {
++          if (version === navigationVersion && !document.hidden) {
++            window.api.benchmarkViewReady(performance.now() - started, startup);
++          }
++        }));
++      }).catch(() => {});
++    }
+   }
+ 
+   function renderAll(data) {
+@@ -358,7 +374,7 @@
+     if (initial?.ok) {
+       renderAll(initial.data);
+       const startView = initial.data.settings?.lastView || 'dashboard';
+-      showView(startView);
++      showView(startView, true);
+     } else {
+       showView('dashboard');
+       snekbox.modules.dashboard?.renderError(initial?.error || 'Không thể kết nối backend Tauri.', retryBootstrap);
+diff --git a/snekbox/apps/desktop/ui/bridge/tauri-api.js b/snekbox/apps/desktop/ui/bridge/tauri-api.js
+index d7a2b29..fe519ad 100644
+--- a/snekbox/apps/desktop/ui/bridge/tauri-api.js
++++ b/snekbox/apps/desktop/ui/bridge/tauri-api.js
+@@ -34,6 +34,7 @@
+ 
+   window.api = {
+     state: () => invoke('state'),
++    benchmarkViewReady: (milliseconds, startup) => invoke('benchmark_view_ready', { milliseconds, startup }),
+     health: () => invoke('health'),
+     reloadRegistry: () => invoke('reload_registry'),
+     exportProfile: () => invoke('export_profile'),
+diff --git a/snekbox/crates/snekbox-storage/Cargo.toml b/snekbox/crates/snekbox-storage/Cargo.toml
+index ab0b641..af50a95 100644
+--- a/snekbox/crates/snekbox-storage/Cargo.toml
++++ b/snekbox/crates/snekbox-storage/Cargo.toml
+@@ -18,3 +18,6 @@ tokio-util.workspace = true
+ 
+ [dev-dependencies]
+ tempfile.workspace = true
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+diff --git a/snekbox/crates/snekbox-storage/src/jobs.rs b/snekbox/crates/snekbox-storage/src/jobs.rs
+index c7d980c..4bda38b 100644
+--- a/snekbox/crates/snekbox-storage/src/jobs.rs
++++ b/snekbox/crates/snekbox-storage/src/jobs.rs
+@@ -1,3 +1,4 @@
++use crate::performance::{record, JobCpuSample};
+ use crate::atomic::write_json_atomic;
+ use chrono::Utc;
+ use snekbox_core::{sanitize_secret_text, JobProgress, JobRecord, SnekBoxError, Result};
+@@ -48,19 +49,25 @@ struct JobQueueInner {
+ 
+ impl JobQueueInner {
+     fn persist_and_notify(&self) {
++        let _cpu = JobCpuSample::start();
+         let snapshot = {
+             let guard = self.jobs.lock().unwrap();
+-            let _ = write_json_atomic(&self.file, &*guard, false);
++            if write_json_atomic(&self.file, &*guard, false).is_ok() {
++                record(|metrics| metrics.job_writes += 1);
++            }
+             guard.iter().take(50).cloned().collect::<Vec<_>>()
+         };
+         let cb = self.on_update.lock().unwrap().clone();
+         if let Some(callback) = cb {
+             callback(snapshot);
++            record(|metrics| metrics.job_events += 1);
+         }
+     }
+ 
+     fn update_progress(&self, id: &str, percent: u32, stage: &str, message: &str) {
+         {
++            let _cpu = JobCpuSample::start();
++            record(|metrics| metrics.job_progress_calls += 1);
+             let mut guard = self.jobs.lock().unwrap();
+             if let Some(job) = guard.iter_mut().find(|j| j.id == id) {
+                 job.progress = JobProgress {
+@@ -74,6 +81,7 @@ impl JobQueueInner {
+     }
+ 
+     fn append_log(&self, id: &str, line: &str) {
++        let _cpu = JobCpuSample::start();
+         let stamp = Utc::now().format("%H:%M:%S");
+         let cleaned = format!("[{}] {}", stamp, sanitize_secret_text(line));
+         let mut guard = self.jobs.lock().unwrap();
+@@ -114,6 +122,7 @@ impl JobQueue {
+     }
+ 
+     pub fn begin(&self, spec: JobSpec) -> (JobContext, bool) {
++        let cpu = JobCpuSample::start();
+         if !spec.dedupe_key.is_empty() {
+             let dedupe = self.inner.dedupe.lock().unwrap();
+             if let Some(existing_id) = dedupe.get(&spec.dedupe_key) {
+@@ -173,6 +182,7 @@ impl JobQueue {
+                 .unwrap()
+                 .insert(spec.dedupe_key, job_id.clone());
+         }
++        drop(cpu);
+         self.inner.persist_and_notify();
+ 
+         (
+@@ -186,6 +196,7 @@ impl JobQueue {
+     }
+ 
+     pub fn finish_ok(&self, job_id: &str, dedupe_key: &str) {
++        let cpu = JobCpuSample::start();
+         self.cleanup_token(job_id, dedupe_key);
+         {
+             let mut jobs = self.inner.jobs.lock().unwrap();
+@@ -195,10 +206,12 @@ impl JobQueue {
+                 job.finished_at = Some(Utc::now().to_rfc3339());
+             }
+         }
++        drop(cpu);
+         self.inner.persist_and_notify();
+     }
+ 
+     pub fn finish_err(&self, job_id: &str, dedupe_key: &str, error: &str, cancelled: bool) {
++        let cpu = JobCpuSample::start();
+         self.cleanup_token(job_id, dedupe_key);
+         let safe_err = sanitize_secret_text(error);
+         {
+@@ -211,6 +224,7 @@ impl JobQueue {
+                 job.logs.push(safe_err);
+             }
+         }
++        drop(cpu);
+         self.inner.persist_and_notify();
+     }
+ 
+@@ -256,6 +270,7 @@ impl JobQueue {
+     }
+ 
+     pub fn cancel(&self, id: &str) -> Result<bool> {
++        let _cpu = JobCpuSample::start();
+         let cancellable = {
+             let jobs = self.inner.jobs.lock().unwrap();
+             let Some(job) = jobs.iter().find(|j| j.id == id) else {
+@@ -280,9 +295,12 @@ impl JobQueue {
+ 
+     pub fn clear_finished(&self) -> Result<Vec<JobRecord>> {
+         let snapshot = {
++            let _cpu = JobCpuSample::start();
+             let mut jobs = self.inner.jobs.lock().unwrap();
+             jobs.retain(|j| j.status == "running" || j.status == "queued");
+-            let _ = write_json_atomic(&self.inner.file, &*jobs, false);
++            if write_json_atomic(&self.inner.file, &*jobs, false).is_ok() {
++                record(|metrics| metrics.job_writes += 1);
++            }
+             jobs.clone()
+         };
+         self.inner.persist_and_notify();
+diff --git a/snekbox/crates/snekbox-storage/src/lib.rs b/snekbox/crates/snekbox-storage/src/lib.rs
+index c6ddfbb..e2bc73e 100644
+--- a/snekbox/crates/snekbox-storage/src/lib.rs
++++ b/snekbox/crates/snekbox-storage/src/lib.rs
+@@ -5,6 +5,7 @@ pub mod lock;
+ pub mod logger;
+ pub mod migration;
+ pub mod paths;
++pub mod performance;
+ pub mod sites;
+ pub mod sqlite;
+ 
+diff --git a/snekbox/crates/snekbox-storage/src/migration.rs b/snekbox/crates/snekbox-storage/src/migration.rs
+index 004cf0e..5a1dd73 100644
+--- a/snekbox/crates/snekbox-storage/src/migration.rs
++++ b/snekbox/crates/snekbox-storage/src/migration.rs
+@@ -525,6 +525,7 @@ pub fn export_v2_rollback_to_v1(v2_root: &Path, out_v1_dir: &Path) -> Result<Rol
+ }
+ 
+ pub fn safe_dir_size(path: &Path, max_entries: usize) -> u64 {
++    crate::performance::record(|metrics| metrics.directory_scans += 1);
+     if !path.exists() {
+         return 0;
+     }
+diff --git b/snekbox/crates/snekbox-storage/src/performance.rs b/snekbox/crates/snekbox-storage/src/performance.rs
+new file mode 100644
+index 0000000..4211951
+--- /dev/null
++++ b/snekbox/crates/snekbox-storage/src/performance.rs
+@@ -0,0 +1,120 @@
++use serde::Serialize;
++use std::collections::{BTreeMap, VecDeque};
++use std::sync::{Mutex, OnceLock};
++
++#[derive(Clone, Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct Snapshot {
++    pub ipc_calls: BTreeMap<String, u64>,
++    pub log_bytes: u64,
++    pub site_scans: u64,
++    pub directory_scans: u64,
++    pub job_progress_calls: u64,
++    pub job_events: u64,
++    pub job_writes: u64,
++    pub job_cpu_100ns: Option<u64>,
++    pub view_count: u64,
++    pub view_samples: VecDeque<ViewSample>,
++    pub startup_view_ms: Option<f64>,
++    pub startup_ready_at_ms: Option<i64>,
++}
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ViewSample {
++    sequence: u64,
++    milliseconds: f64,
++}
++
++static METRICS: OnceLock<Mutex<Snapshot>> = OnceLock::new();
++
++pub fn enable() {
++    METRICS.get_or_init(|| Mutex::new(Snapshot {
++        job_cpu_100ns: thread_cpu_time().map(|_| 0),
++        ..Snapshot::default()
++    }));
++}
++
++pub fn enabled() -> bool {
++    METRICS.get().is_some()
++}
++
++pub fn snapshot() -> Option<Snapshot> {
++    METRICS.get().map(|metrics| metrics.lock().unwrap().clone())
++}
++
++pub fn record(update: impl FnOnce(&mut Snapshot)) {
++    if let Some(metrics) = METRICS.get() {
++        update(&mut metrics.lock().unwrap());
++    }
++}
++
++pub fn record_view(milliseconds: f64, startup: bool) {
++    if !milliseconds.is_finite() || milliseconds < 0.0 {
++        return;
++    }
++    record(|metrics| {
++        if startup {
++            metrics.startup_view_ms.get_or_insert(milliseconds);
++            metrics.startup_ready_at_ms.get_or_insert_with(|| chrono::Utc::now().timestamp_millis());
++            return;
++        }
++        metrics.view_count += 1;
++        if metrics.view_samples.len() == 256 {
++            metrics.view_samples.pop_front();
++        }
++        metrics.view_samples.push_back(ViewSample { sequence: metrics.view_count, milliseconds });
++    });
++}
++
++pub fn record_project_log_payload(data: &serde_json::Value) {
++    record(|metrics| {
++        for key in ["projectGroups", "unattributedGroups"] {
++            if let Some(groups) = data[key].as_array() {
++                metrics.log_bytes += groups.iter().map(|group| group.to_string().len() as u64).sum::<u64>();
++            }
++        }
++        for key in ["nextCursors", "cursors"] {
++            if let Some(cursors) = data[key].as_object() {
++                metrics.log_bytes += cursors.values().filter_map(|cursor| cursor.get("pending"))
++                    .map(|pending| pending.to_string().len() as u64).sum::<u64>();
++            }
++        }
++    });
++}
++
++pub(crate) struct JobCpuSample(Option<u64>);
++
++impl JobCpuSample {
++    pub(crate) fn start() -> Self {
++        Self(if enabled() { thread_cpu_time() } else { None })
++    }
++}
++
++impl Drop for JobCpuSample {
++    fn drop(&mut self) {
++        if let Some(start) = self.0 {
++            let elapsed = thread_cpu_time().map(|end| end.saturating_sub(start));
++            record(|metrics| {
++                metrics.job_cpu_100ns = metrics.job_cpu_100ns.zip(elapsed)
++                    .map(|(total, delta)| total.saturating_add(delta));
++            });
++        }
++    }
++}
++
++#[cfg(windows)]
++fn thread_cpu_time() -> Option<u64> {
++    use windows_sys::Win32::Foundation::FILETIME;
++    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
++    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
++    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
++    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
++    let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
++    (ok != 0).then(|| ticks(kernel) + ticks(user))
++}
++
++#[cfg(not(windows))]
++fn thread_cpu_time() -> Option<u64> {
++    None
++}
+diff --git a/snekbox/crates/snekbox-storage/src/sites.rs b/snekbox/crates/snekbox-storage/src/sites.rs
+index 982e854..b6b842e 100644
+--- a/snekbox/crates/snekbox-storage/src/sites.rs
++++ b/snekbox/crates/snekbox-storage/src/sites.rs
+@@ -231,6 +231,7 @@ fn build_base_site(name: &str, directory: &Path, tld: &str) -> SiteRecord {
+ }
+ 
+ pub fn scan_sites(www: &Path, tld: &str) -> Result<Vec<SiteRecord>> {
++    crate::performance::record(|metrics| metrics.site_scans += 1);
+     if !www.exists() {
+         return Ok(Vec::new());
+     }

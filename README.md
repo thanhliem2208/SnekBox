@@ -4,9 +4,10 @@
 
 ## Chạy ứng dụng desktop
 
-Yêu cầu Rust/Cargo, Visual Studio Build Tools với bộ công cụ C++ và Windows SDK, cùng Microsoft Edge WebView2 Runtime.
+Yêu cầu Node.js, Rust/Cargo, Visual Studio Build Tools với bộ công cụ C++ và Windows SDK, cùng Microsoft Edge WebView2 Runtime.
 
 ```powershell
+npm --prefix snekbox/apps/desktop/dashboard ci
 npm start
 ```
 
@@ -16,7 +17,7 @@ npm start
 npm run build
 ```
 
-File thực thi được tạo trong `snekbox/target/release/`.
+`npm start` và `npm run build` tạo lại bundle Dashboard từ mã nguồn. File thực thi được tạo trong `snekbox/target/release/`.
 
 ## Xem trước giao diện
 
@@ -36,6 +37,8 @@ npm run build:dashboard
 ```
 
 Các file dashboard đã build được lưu trong `snekbox/apps/desktop/ui/assets/` và được Tauri sử dụng trực tiếp. Chỉnh giao diện tại `snekbox/apps/desktop/ui/`; CSS desktop nằm trong `style.css`, responsive nằm trong `media.css`.
+
+Sau khi sửa mã nguồn React, chạy `npm run build:dashboard` trước khi dùng bản xem trước để kiểm tra thay đổi.
 
 ## Kiểm thử
 

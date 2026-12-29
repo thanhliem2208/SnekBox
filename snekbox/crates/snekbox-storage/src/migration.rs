@@ -525,21 +525,28 @@ pub fn export_v2_rollback_to_v1(v2_root: &Path, out_v1_dir: &Path) -> Result<Rol
 }
 
 pub fn safe_dir_size(path: &Path, max_entries: usize) -> u64 {
+    dir_size_estimate(path, max_entries).0
+}
+
+pub fn dir_size_estimate(path: &Path, max_entries: usize) -> (u64, bool) {
+    crate::performance::record(|metrics| metrics.directory_scans += 1);
     if !path.exists() {
-        return 0;
+        return (0, false);
     }
     let mut total = 0u64;
     let mut seen = 0usize;
+    let mut incomplete = false;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
+        let Ok(entries) = fs::read_dir(&dir) else { incomplete = true; continue };
+        for entry in entries {
+            let Ok(entry) = entry else { incomplete = true; continue };
             if seen >= max_entries {
-                return total;
+                return (total, true);
             }
             seen += 1;
             let p = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+            let Ok(meta) = fs::symlink_metadata(&p) else { incomplete = true; continue };
             if is_reparse_or_symlink(&meta) {
                 continue;
             }
@@ -550,7 +557,7 @@ pub fn safe_dir_size(path: &Path, max_entries: usize) -> u64 {
             }
         }
     }
-    total
+    (total, incomplete)
 }
 
 pub fn storage_overview(paths: &WorkspacePaths) -> Vec<StorageRegionSummary> {
