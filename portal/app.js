@@ -7,7 +7,9 @@ const TOKEN_STORAGE_KEY = 'snekbox_portal_token';
 const brandVer = document.querySelector('#brand-ver');
 const footerVer = document.querySelector('#footer-ver');
 const downloadLink = document.querySelector('#download-link');
+const downloadLabel = document.querySelector('#download-label');
 const downloadSize = document.querySelector('#download-size');
+const downloadRelease = document.querySelector('#download-release');
 const downloadHint = document.querySelector('#download-hint');
 
 const configWarn = document.querySelector('#auth-config-warn');
@@ -72,6 +74,23 @@ function formatDateTime(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleString('vi-VN');
+}
+
+function formatDate(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('vi-VN');
+}
+
+function applyVersionLabel(rawTag) {
+  const clean = String(rawTag || '').trim();
+  if (!clean) return '';
+  const tag = /^v/i.test(clean) ? clean : `v${clean}`;
+  if (brandVer) brandVer.textContent = tag;
+  if (footerVer) footerVer.textContent = `Windows Release · ${tag}`;
+  if (downloadLabel) downloadLabel.textContent = `Tải SnekBox ${tag}`;
+  return tag;
 }
 
 function renderKeyRecord(record) {
@@ -142,37 +161,76 @@ async function apiRequest(path, options = {}) {
   return { res, data };
 }
 
+async function loadReleaseFallback() {
+  try {
+    const res = await fetch('version.json', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.version) {
+      applyVersionLabel(data.version);
+    }
+    if (downloadLink && data && data.downloadUrl) {
+      downloadLink.href = data.downloadUrl;
+    }
+  } catch {
+    return;
+  }
+}
+
 async function loadLatestRelease() {
   if (downloadLink) {
     downloadLink.href = releasesUrl;
   }
   try {
     const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-      headers: { Accept: 'application/vnd.github+json' }
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store'
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      await loadReleaseFallback();
+      return;
+    }
     const release = await res.json();
-    if (release.tag_name) {
-      if (brandVer) brandVer.textContent = release.tag_name;
-      if (footerVer) footerVer.textContent = `Windows Release · ${release.tag_name}`;
+    const tag = String(release.tag_name || '').trim();
+    if (tag) {
+      applyVersionLabel(tag);
     }
     const assets = Array.isArray(release.assets) ? release.assets : [];
-    const installer = assets.find(asset => /_x64-setup\.exe$/i.test(asset.name || ''));
+    const installer = assets.find(asset => /_x64-setup\.exe$/i.test(asset.name || ''))
+      || assets.find(asset => /\.exe$/i.test(asset.name || ''))
+      || assets.find(asset => /\.msi$/i.test(asset.name || ''));
     if (installer && installer.browser_download_url && downloadLink) {
       downloadLink.href = installer.browser_download_url;
+      downloadLink.title = installer.name || '';
       if (downloadSize && typeof installer.size === 'number' && installer.size > 0) {
         downloadSize.textContent = `${(installer.size / 1048576).toFixed(1)} MB`;
         downloadSize.hidden = false;
       }
+      if (downloadRelease) {
+        const publishedDate = formatDate(release.published_at);
+        const parts = [];
+        if (installer.name) parts.push(installer.name);
+        if (publishedDate) parts.push(`Cập nhật ${publishedDate}`);
+        downloadRelease.textContent = parts.join(' · ');
+        downloadRelease.hidden = parts.length === 0;
+      }
       if (downloadHint) {
         downloadHint.hidden = true;
       }
-    } else if (downloadHint) {
-      downloadHint.textContent = 'Mở trang GitHub Releases để chọn bộ cài phù hợp.';
-      downloadHint.hidden = false;
+    } else {
+      if (downloadLink) {
+        downloadLink.href = release.html_url || releasesUrl;
+      }
+      if (downloadRelease) {
+        downloadRelease.hidden = true;
+      }
+      if (downloadHint) {
+        downloadHint.textContent = 'Mở trang GitHub Releases để chọn bộ cài phù hợp.';
+        downloadHint.hidden = false;
+      }
     }
   } catch {
-    return;
+    await loadReleaseFallback();
   }
 }
 
