@@ -9,7 +9,6 @@ const footerVer = document.querySelector('#footer-ver');
 const downloadLink = document.querySelector('#download-link');
 const downloadLabel = document.querySelector('#download-label');
 const downloadSize = document.querySelector('#download-size');
-const downloadRelease = document.querySelector('#download-release');
 const downloadHint = document.querySelector('#download-hint');
 
 const configWarn = document.querySelector('#auth-config-warn');
@@ -74,13 +73,6 @@ function formatDateTime(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleString('vi-VN');
-}
-
-function formatDate(iso) {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString('vi-VN');
 }
 
 function applyVersionLabel(rawTag) {
@@ -206,23 +198,12 @@ async function loadLatestRelease() {
         downloadSize.textContent = `${(installer.size / 1048576).toFixed(1)} MB`;
         downloadSize.hidden = false;
       }
-      if (downloadRelease) {
-        const publishedDate = formatDate(release.published_at);
-        const parts = [];
-        if (installer.name) parts.push(installer.name);
-        if (publishedDate) parts.push(`Cập nhật ${publishedDate}`);
-        downloadRelease.textContent = parts.join(' · ');
-        downloadRelease.hidden = parts.length === 0;
-      }
       if (downloadHint) {
         downloadHint.hidden = true;
       }
     } else {
       if (downloadLink) {
         downloadLink.href = release.html_url || releasesUrl;
-      }
-      if (downloadRelease) {
-        downloadRelease.hidden = true;
       }
       if (downloadHint) {
         downloadHint.textContent = 'Mở trang GitHub Releases để chọn bộ cài phù hợp.';
