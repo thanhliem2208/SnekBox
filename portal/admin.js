@@ -397,10 +397,10 @@ syncBtn?.addEventListener('click', async () => {
     if (!res.ok || !data.ok) {
       throw new Error(data.error || 'Quét Star thất bại.');
     }
-    showNotice(
-      `Đã kiểm tra ${data.checked} key theo ${data.stargazerCount} lượt Star. Hết hạn mới: ${data.expiredCount} key.`,
-      data.expiredCount > 0 ? 'warn' : 'ok'
-    );
+    const baseMsg = typeof data.stargazerCount === 'number'
+      ? `Đã kiểm tra ${data.checked} key theo ${data.stargazerCount} lượt Star. Hết hạn mới: ${data.expiredCount} key.`
+      : `Đã kiểm tra ${data.checked} key. Hết hạn mới: ${data.expiredCount} key.`;
+    showNotice(data.note ? `${baseMsg} ${data.note}` : baseMsg, data.expiredCount > 0 ? 'warn' : 'ok');
     await loadKeys();
   } catch (err) {
     showNotice(err.message, 'error');
