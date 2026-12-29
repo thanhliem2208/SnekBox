@@ -234,6 +234,10 @@
     align-items: stretch;
   }
 
+  .db-child-name {
+    padding-inline-start: 8px;
+  }
+
   .set-ports {
     grid-template-columns: 1fr;
   }

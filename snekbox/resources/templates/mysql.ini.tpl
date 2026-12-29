@@ -1,8 +1,8 @@
 [mysqld]
 bind-address=127.0.0.1
 port={{mysqlPort}}
-datadir="{{data}}/mysql/data"
-basedir="{{root}}/bin/mysql/{{mysqlVersion}}"
+datadir="{{mysqlDataDir}}"
+basedir="{{bin}}/mysql/{{mysqlVersion}}"
 pid-file="{{runtime}}/mysql/mysql.pid"
 log-error="{{logs}}/mysql-error.log"
 character-set-server=utf8mb4

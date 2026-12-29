@@ -14,7 +14,7 @@
   "order": 20,
   "requires": ["php"],
   "templates": [
-    { "from": "templates/httpd.conf.tpl", "to": "runtime/apache/httpd.conf" },
-    { "from": "templates/www-index.php.tpl", "to": "www/index.php", "once": true }
+    { "from": "templates/httpd.conf.tpl", "to": "{{runtime}}/apache/httpd.conf" },
+    { "from": "templates/www-index.php.tpl", "to": "{{www}}/index.php", "once": true }
   ]
 }

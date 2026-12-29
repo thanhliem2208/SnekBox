@@ -4,7 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -74,6 +74,14 @@ pub fn check_port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+pub fn is_port_listening(port: u16) -> bool {
+    if !check_port_free(port) {
+        return true;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok()
+}
+
 pub async fn wait_for_port_free(port: u16, timeout_ms: u64) -> bool {
     let started = Instant::now();
     loop {
@@ -90,7 +98,7 @@ pub async fn wait_for_port_free(port: u16, timeout_ms: u64) -> bool {
 pub async fn wait_for_port_listening(port: u16, timeout_ms: u64) -> Result<()> {
     let started = Instant::now();
     loop {
-        if !check_port_free(port) {
+        if is_port_listening(port) {
             return Ok(());
         }
         if started.elapsed() >= Duration::from_millis(timeout_ms) {

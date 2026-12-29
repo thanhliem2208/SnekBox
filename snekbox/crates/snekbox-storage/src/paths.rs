@@ -175,11 +175,73 @@ pub fn validate_non_overlapping_roots(roots: &[(&str, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
+fn is_stray_v2_runtime_only(root: &Path) -> bool {
+    if !root.join("storage").is_dir() {
+        return false;
+    }
+    if root.join("data").join("settings.json").exists()
+        || root.join("data").join("sites.json").exists()
+        || root.join("services.d").exists()
+        || root.join("logs").exists()
+    {
+        return false;
+    }
+    let runtime = root.join("runtime");
+    let Ok(rt_meta) = fs::symlink_metadata(&runtime) else {
+        return false;
+    };
+    if rt_meta.file_type().is_symlink() || !rt_meta.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&runtime) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return false;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        if !matches!(dir_name.as_str(), "apache" | "mysql" | "mariadb") {
+            return false;
+        }
+        let Ok(sub_entries) = fs::read_dir(entry.path()) else {
+            return false;
+        };
+        for sub in sub_entries {
+            let Ok(sub) = sub else {
+                return false;
+            };
+            let Ok(sub_meta) = fs::symlink_metadata(sub.path()) else {
+                return false;
+            };
+            if sub_meta.file_type().is_symlink() || !sub_meta.is_file() {
+                return false;
+            }
+            let file_name = sub.file_name().to_string_lossy().into_owned();
+            let allowed = matches!(
+                (dir_name.as_str(), file_name.as_str()),
+                ("apache", "httpd.conf") | ("mysql", "my.ini") | ("mariadb", "my.ini")
+            );
+            if !allowed {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn detect_layout(root: &Path) -> LayoutMode {
     let marker_exists = root.join("snekbox.json").exists() || root.join("mystack.json").exists();
+    let has_v1_runtime = root.join("runtime").exists() && !(marker_exists && is_stray_v2_runtime_only(root));
     let v1_traces = root.join("data").join("settings.json").exists()
         || root.join("data").join("sites.json").exists()
-        || root.join("runtime").exists()
+        || has_v1_runtime
         || root.join("services.d").exists()
         || root.join("logs").exists();
     if marker_exists && v1_traces {
@@ -386,6 +448,9 @@ impl WorkspacePaths {
         ];
         for dir in dirs {
             fs::create_dir_all(dir)?;
+        }
+        if is_stray_v2_runtime_only(&self.root) {
+            let _ = fs::remove_dir_all(self.root.join("runtime"));
         }
         Ok(())
     }
@@ -797,5 +862,34 @@ mod tests {
         let ws = WorkspacePaths::open(v1.clone(), bundled).unwrap();
         assert_eq!(ws.layout, LayoutMode::V1);
         assert!(!v1.join("snekbox.json").exists());
+    }
+
+    #[test]
+    fn recovers_from_stray_v2_runtime_configs_without_hybrid_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ws");
+        let bundled = tmp.path().join("bundled");
+        WorkspacePaths::init_v2_workspace(root.clone(), bundled.clone()).unwrap();
+
+        fs::create_dir_all(root.join("runtime/mysql")).unwrap();
+        fs::create_dir_all(root.join("runtime/apache")).unwrap();
+        fs::write(root.join("runtime/mysql/my.ini"), "[mysqld]\n").unwrap();
+        fs::write(root.join("runtime/apache/httpd.conf"), "Listen 80\n").unwrap();
+        assert_eq!(detect_layout(&root), LayoutMode::V2);
+
+        WorkspacePaths::init_v2_workspace(root.clone(), bundled.clone()).unwrap();
+        assert!(!root.join("runtime").exists());
+
+        fs::create_dir_all(root.join("runtime/apache")).unwrap();
+        fs::write(root.join("runtime/apache/vhosts.conf"), "").unwrap();
+        assert_eq!(detect_layout(&root), LayoutMode::HybridConflict);
+        assert!(root.join("runtime/apache/vhosts.conf").exists());
+
+        fs::remove_dir_all(root.join("runtime")).unwrap();
+        fs::create_dir_all(root.join("runtime/mysql")).unwrap();
+        fs::write(root.join("runtime/mysql/my.ini"), "[mysqld]\n").unwrap();
+        fs::write(root.join("data/settings.json"), "{}").unwrap();
+        assert_eq!(detect_layout(&root), LayoutMode::HybridConflict);
+        assert!(root.join("runtime/mysql/my.ini").exists());
     }
 }

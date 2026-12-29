@@ -1,7 +1,133 @@
 (() => {
   const snekbox = window.SnekBox;
+  const GROUP_PREF_KEY = 'snekbox:db-group-prefix';
+  const EXPANDED_GROUPS_KEY = 'snekbox:db-expanded-groups';
   let lastReplacePreview = null;
   let databaseLoad = 0;
+  let groupByPrefix = true;
+  let expandedGroups = new Set();
+  let hasSavedExpandedState = false;
+  let lastGroupKeys = [];
+
+  function loadGroupingPrefs() {
+    groupByPrefix = true;
+    expandedGroups = new Set();
+    hasSavedExpandedState = false;
+    try {
+      const savedGroup = localStorage.getItem(GROUP_PREF_KEY);
+      if (savedGroup === 'false') groupByPrefix = false;
+      else if (savedGroup === 'true') groupByPrefix = true;
+      const savedExpanded = localStorage.getItem(EXPANDED_GROUPS_KEY);
+      if (savedExpanded !== null) {
+        const parsed = JSON.parse(savedExpanded);
+        if (Array.isArray(parsed)) {
+          expandedGroups = new Set(parsed.filter(item => typeof item === 'string'));
+          hasSavedExpandedState = true;
+        }
+      }
+    } catch {}
+  }
+
+  function saveGroupPref() {
+    try {
+      localStorage.setItem(GROUP_PREF_KEY, String(groupByPrefix));
+    } catch {}
+  }
+
+  function saveExpandedGroups() {
+    try {
+      localStorage.setItem(EXPANDED_GROUPS_KEY, JSON.stringify([...expandedGroups]));
+    } catch {}
+  }
+
+  function naturalCompare(a, b) {
+    return String(a || '').localeCompare(String(b || ''), undefined, { numeric: true, sensitivity: 'base' });
+  }
+
+  function splitDatabasePrefix(name) {
+    const raw = String(name || '');
+    const idx = raw.indexOf('_');
+    if (idx <= 0 || idx >= raw.length - 1) return { prefix: '', rest: raw };
+    return { prefix: raw.slice(0, idx), rest: raw.slice(idx + 1) };
+  }
+
+  function groupDatabasesByPrefix(items, linksMap = {}, groupablePrefixes = null) {
+    const buckets = new Map();
+    const standalone = [];
+    const systemItems = [];
+    for (const db of (items || [])) {
+      if (db.isSystem) {
+        systemItems.push(db);
+        continue;
+      }
+      const { prefix } = splitDatabasePrefix(db.name);
+      if (!prefix) {
+        standalone.push(db);
+        continue;
+      }
+      const key = prefix.toLowerCase();
+      if (!buckets.has(key)) buckets.set(key, { key, prefix, items: [] });
+      buckets.get(key).items.push(db);
+    }
+
+    const entries = [];
+    for (const bucket of buckets.values()) {
+      const shouldGroup = groupablePrefixes
+        ? groupablePrefixes.has(bucket.key)
+        : bucket.items.length >= 2;
+      if (shouldGroup) {
+        bucket.items.sort((a, b) => naturalCompare(a.name, b.name));
+        let totalTables = 0;
+        let totalSizeBytes = 0;
+        let linkedCount = 0;
+        for (const db of bucket.items) {
+          totalTables += Number(db.tableCount || 0);
+          totalSizeBytes += Number(db.sizeBytes || 0);
+          if (linksMap[db.name] && linksMap[db.name].length) linkedCount += 1;
+        }
+        entries.push({
+          type: 'group',
+          key: bucket.key,
+          prefix: bucket.prefix,
+          sortKey: bucket.prefix,
+          items: bucket.items,
+          totalTables,
+          totalSizeBytes,
+          linkedCount
+        });
+      } else {
+        standalone.push(bucket.items[0]);
+      }
+    }
+
+    for (const db of standalone) {
+      entries.push({ type: 'item', sortKey: db.name, db });
+    }
+
+    entries.sort((a, b) => naturalCompare(a.sortKey, b.sortKey));
+    const groupKeys = entries.filter(entry => entry.type === 'group').map(entry => entry.key);
+
+    systemItems.sort((a, b) => naturalCompare(a.name, b.name));
+    for (const db of systemItems) {
+      entries.push({ type: 'item', sortKey: db.name, db });
+    }
+
+    return { entries, groupKeys };
+  }
+
+  function createFolderIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'db-group-toggle__svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('class', 'db-group-toggle__path');
+    path.setAttribute('d', 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  loadGroupingPrefs();
 
   function switchSubTab(tab) {
     document.querySelectorAll('[data-db-tab]').forEach(btn => {
@@ -17,6 +143,10 @@
   }
 
   function populateDbSelects(list) {
+    const detailedMap = new Map((snekbox.state.databasesDetailed || []).map(item => [item.name, item]));
+    const { entries } = groupDatabasesByPrefix(
+      (list || []).map(name => detailedMap.get(name) || { name, isSystem: false })
+    );
     ['#sql-editor-db', '#db-cmp-a', '#db-cmp-b', '#db-rep-db'].forEach(sel => {
       const el = document.querySelector(sel);
       if (!el) return;
@@ -29,7 +159,24 @@
         return;
       }
       const prev = el.value;
-      el.replaceChildren(...list.map(name => Object.assign(snekbox.makeEl('option', 'field__option', name), { value: name })));
+      const nodes = [];
+      for (const entry of entries) {
+        if (entry.type === 'group') {
+          const groupEl = snekbox.makeEl('optgroup', 'field__group');
+          groupEl.label = `${entry.prefix} (${entry.items.length})`;
+          entry.items.forEach(item => {
+            const opt = snekbox.makeEl('option', 'field__option', item.name);
+            opt.value = item.name;
+            groupEl.append(opt);
+          });
+          nodes.push(groupEl);
+        } else {
+          const opt = snekbox.makeEl('option', 'field__option', entry.db.name);
+          opt.value = entry.db.name;
+          nodes.push(opt);
+        }
+      }
+      el.replaceChildren(...nodes);
       if (list.includes(prev)) el.value = prev;
     });
   }
@@ -82,11 +229,167 @@
     dialog.showModal();
   }
 
+  function createDatabaseRow(db, links, port, groupPrefix = '') {
+    const tr = snekbox.makeEl('tr', groupPrefix ? 'data-table__row db-child-row' : 'data-table__row');
+    if (groupPrefix) tr.dataset.dbParent = groupPrefix.toLowerCase();
+    const nameCell = snekbox.makeEl('th', 'data-table__cell');
+    nameCell.scope = 'row';
+    if (groupPrefix) {
+      const { prefix, rest } = splitDatabasePrefix(db.name);
+      const childWrap = snekbox.makeEl('span', 'db-child-name');
+      const branch = snekbox.makeEl('span', 'db-child-name__branch');
+      branch.setAttribute('aria-hidden', 'true');
+      const textWrap = snekbox.makeEl('span', 'item-name__text db-child-name__text');
+      if (prefix) {
+        textWrap.append(
+          snekbox.makeEl('span', 'db-child-name__prefix', `${prefix}_`),
+          snekbox.makeEl('span', 'db-child-name__suffix', rest)
+        );
+      } else {
+        textWrap.textContent = db.name;
+      }
+      childWrap.append(branch, textWrap);
+      nameCell.append(childWrap);
+    } else {
+      nameCell.append(snekbox.makeEl('span', 'item-name__text', db.name));
+    }
+
+    const linkCell = snekbox.makeEl('td', 'data-table__cell');
+    const projects = links[db.name] || [];
+    if (projects.length) {
+      projects.forEach(p => {
+        const btn = snekbox.makeEl('button', 'tag-badge tag-badge--accent', p);
+        btn.type = 'button';
+        btn.addEventListener('click', () => snekbox.modules.projectDetail?.open(p));
+        linkCell.append(btn);
+      });
+    } else if (db.isSystem) {
+      linkCell.append(snekbox.makeEl('span', 'tag-badge', 'Hệ thống'));
+    } else {
+      linkCell.append(snekbox.makeEl('span', 'tag-badge tag-badge--warning', 'Chưa gắn'));
+    }
+
+    const sizeCell = snekbox.makeEl('td', 'data-table__cell');
+    sizeCell.append(snekbox.makeEl('span', 'item-name__sub', `${db.tableCount} bảng · ${snekbox.formatBytes(db.sizeBytes)}`));
+
+    const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
+    const pma = snekbox.button('phpMyAdmin', () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db.name)}`)), false, 'quiet');
+    pma.classList.add('button--compact');
+    const importBtn = snekbox.button('Import', async () => {
+      const sqlPath = await snekbox.invokeData(() => window.api.pickSql());
+      if (sqlPath) openSafeRestoreDialog(db.name, sqlPath);
+    }, false, 'quiet');
+    importBtn.classList.add('button--compact');
+    importBtn.setAttribute('aria-label', `Import SQL vào ${db.name}`);
+    const expBtn = snekbox.button('Export', () => {
+      snekbox.dropdown.openForButton(expBtn, [
+        { label: 'Cấu trúc + Dữ liệu', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'both'), `Đã export ${db.name}.`) },
+        { label: 'Chỉ cấu trúc (Schema)', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'schema'), `Đã export schema ${db.name}.`) },
+        { label: 'Chỉ dữ liệu (Data)', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'data'), `Đã export data ${db.name}.`) }
+      ]);
+    }, false, 'quiet');
+    expBtn.classList.add('button--compact');
+    const moreBtn = snekbox.button('⋯', () => {
+      const menuItems = [
+        { label: 'Clone', action: () => {
+          snekbox.modal.promptText({
+            title: `Clone database ${db.name}`,
+            label: 'Tên database mới',
+            defaultValue: `${db.name}_copy`,
+            confirmLabel: 'Clone',
+            onSubmit: async target => {
+              await snekbox.mutate(() => window.api.cloneDatabase(db.name, target), `Đã clone thành ${target}.`);
+              loadDatabases();
+            }
+          });
+        } }
+      ];
+      if (!db.isSystem) {
+        menuItems.push({ separator: true }, { label: 'Xóa', danger: true, action: () => openDropDbDialog(db.name) });
+      }
+      snekbox.dropdown.openForButton(moreBtn, menuItems);
+    }, false, 'quiet');
+    moreBtn.classList.add('button--compact');
+    moreBtn.setAttribute('aria-label', `Thêm thao tác cho ${db.name}`);
+    actCell.append(pma, importBtn, expBtn, moreBtn);
+    tr.append(nameCell, linkCell, sizeCell, actCell);
+    return tr;
+  }
+
+  function createGroupRow(group, isExpanded, onToggle) {
+    const tr = snekbox.makeEl('tr', `data-table__row db-group-row${isExpanded ? ' db-group-row--expanded' : ''}`);
+    tr.dataset.dbGroup = group.key;
+    tr.addEventListener('click', event => {
+      if (event.target?.closest?.('.db-group-toggle, .db-group-row__action')) return;
+      onToggle();
+    });
+
+    const headCell = snekbox.makeEl('th', 'data-table__cell db-group-row__head');
+    headCell.scope = 'row';
+    const toggleBtn = snekbox.makeEl('button', 'db-group-toggle');
+    toggleBtn.type = 'button';
+    toggleBtn.setAttribute('aria-expanded', String(isExpanded));
+    toggleBtn.addEventListener('click', onToggle);
+
+    const caret = snekbox.makeEl('span', 'db-group-toggle__caret', '▸');
+    caret.setAttribute('aria-hidden', 'true');
+    const iconWrap = snekbox.makeEl('span', 'db-group-toggle__icon');
+    iconWrap.setAttribute('aria-hidden', 'true');
+    if (document.createElementNS) iconWrap.append(createFolderIcon());
+    const nameEl = snekbox.makeEl('span', 'db-group-toggle__name', group.prefix);
+    const countEl = snekbox.makeEl('span', 'tag-badge tag-badge--accent db-group-toggle__count', `${group.items.length} DB`);
+    toggleBtn.append(caret, iconWrap, nameEl, countEl);
+    headCell.append(toggleBtn);
+
+    const linkCell = snekbox.makeEl('td', 'data-table__cell db-group-row__cell');
+    const linkLabel = group.linkedCount > 0 ? `${group.linkedCount}/${group.items.length} gắn dự án` : 'Chưa gắn dự án';
+    linkCell.append(snekbox.makeEl('span', 'item-name__sub', linkLabel));
+
+    const sizeCell = snekbox.makeEl('td', 'data-table__cell db-group-row__cell');
+    sizeCell.append(snekbox.makeEl('span', 'item-name__sub', `${group.totalTables} bảng · ${snekbox.formatBytes(group.totalSizeBytes)}`));
+
+    const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions db-group-row__cell');
+    const actionBtn = snekbox.button(isExpanded ? 'Thu gọn' : 'Mở rộng', event => {
+      event?.stopPropagation?.();
+      onToggle();
+    }, false, 'quiet');
+    actionBtn.classList.add('button--compact', 'db-group-row__action');
+    actCell.append(actionBtn);
+
+    tr.append(headCell, linkCell, sizeCell, actCell);
+    return tr;
+  }
+
+  function toggleGroup(key) {
+    hasSavedExpandedState = true;
+    if (expandedGroups.has(key)) expandedGroups.delete(key);
+    else expandedGroups.add(key);
+    saveExpandedGroups();
+    renderList();
+  }
+
+  function toggleAllGroups() {
+    if (!lastGroupKeys.length) return;
+    hasSavedExpandedState = true;
+    const anyExpanded = lastGroupKeys.some(key => expandedGroups.has(key));
+    if (anyExpanded) {
+      expandedGroups.clear();
+    } else {
+      expandedGroups = new Set(lastGroupKeys);
+    }
+    saveExpandedGroups();
+    renderList();
+  }
+
   function renderList(emptyReason = '') {
     const tbody = document.querySelector('#database-list');
     const emptyEl = document.querySelector('#db-empty');
     const emptyText = document.querySelector('#db-empty-text');
     const tableWrap = document.querySelector('#db-table-wrap');
+    const groupCheckbox = document.querySelector('#database-group-prefix');
+    const toggleAllBtn = document.querySelector('#database-toggle-groups');
+    const summaryEl = document.querySelector('#databases-summary');
+    if (groupCheckbox) groupCheckbox.checked = groupByPrefix;
     if (!tbody) return;
     const allItems = snekbox.state.databasesDetailed || [];
     const query = (document.querySelector('#database-search')?.value || '').trim().toLowerCase();
@@ -102,6 +405,9 @@
     if (emptyEl) emptyEl.hidden = hasItems;
     if (tableWrap) tableWrap.hidden = !hasItems;
     if (!hasItems) {
+      lastGroupKeys = [];
+      if (toggleAllBtn) toggleAllBtn.hidden = true;
+      if (summaryEl && allItems.length > 0) summaryEl.textContent = `${allItems.length} database`;
       if (emptyText) {
         if (emptyReason) emptyText.textContent = emptyReason;
         else if (allItems.length > 0 && (query || orphanOnly)) emptyText.textContent = 'Không có database phù hợp';
@@ -112,73 +418,60 @@
     }
 
     const port = snekbox.state.current?.settings?.apachePort || 80;
-    tbody.replaceChildren(...items.map(db => {
-      const tr = snekbox.makeEl('tr', 'data-table__row');
-      const nameCell = snekbox.makeEl('th', 'data-table__cell');
-      nameCell.scope = 'row';
-      nameCell.append(snekbox.makeEl('span', 'item-name__text', db.name));
-
-      const linkCell = snekbox.makeEl('td', 'data-table__cell');
-      const projects = links[db.name] || [];
-      if (projects.length) {
-        projects.forEach(p => {
-          const btn = snekbox.makeEl('button', 'tag-badge tag-badge--accent', p);
-          btn.type = 'button';
-          btn.addEventListener('click', () => snekbox.modules.projectDetail?.open(p));
-          linkCell.append(btn);
-        });
-      } else if (db.isSystem) {
-        linkCell.append(snekbox.makeEl('span', 'tag-badge', 'Hệ thống'));
-      } else {
-        linkCell.append(snekbox.makeEl('span', 'tag-badge tag-badge--warning', 'Chưa gắn'));
+    const rows = [];
+    if (groupByPrefix) {
+      const prefixCounts = new Map();
+      for (const db of allItems) {
+        if (db.isSystem) continue;
+        const { prefix } = splitDatabasePrefix(db.name);
+        if (!prefix) continue;
+        const key = prefix.toLowerCase();
+        prefixCounts.set(key, (prefixCounts.get(key) || 0) + 1);
       }
-
-      const sizeCell = snekbox.makeEl('td', 'data-table__cell');
-      sizeCell.append(snekbox.makeEl('span', 'item-name__sub', `${db.tableCount} bảng · ${snekbox.formatBytes(db.sizeBytes)}`));
-
-      const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
-      const pma = snekbox.button('phpMyAdmin', () => snekbox.request(() => window.api.openUrl(`http://127.0.0.1:${port}/phpmyadmin/index.php?route=/database/structure&db=${encodeURIComponent(db.name)}`)), false, 'quiet');
-      pma.classList.add('button--compact');
-      const importBtn = snekbox.button('Import', async () => {
-        const sqlPath = await snekbox.invokeData(() => window.api.pickSql());
-        if (sqlPath) openSafeRestoreDialog(db.name, sqlPath);
-      }, false, 'quiet');
-      importBtn.classList.add('button--compact');
-      importBtn.setAttribute('aria-label', `Import SQL vào ${db.name}`);
-      const expBtn = snekbox.button('Export', () => {
-        snekbox.dropdown.openForButton(expBtn, [
-          { label: 'Cấu trúc + Dữ liệu', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'both'), `Đã export ${db.name}.`) },
-          { label: 'Chỉ cấu trúc (Schema)', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'schema'), `Đã export schema ${db.name}.`) },
-          { label: 'Chỉ dữ liệu (Data)', action: () => snekbox.request(() => window.api.exportDatabase(db.name, 'data'), `Đã export data ${db.name}.`) }
-        ]);
-      }, false, 'quiet');
-      expBtn.classList.add('button--compact');
-      const moreBtn = snekbox.button('⋯', () => {
-        const menuItems = [
-          { label: 'Clone', action: () => {
-            snekbox.modal.promptText({
-              title: `Clone database ${db.name}`,
-              label: 'Tên database mới',
-              defaultValue: `${db.name}_copy`,
-              confirmLabel: 'Clone',
-              onSubmit: async target => {
-                await snekbox.mutate(() => window.api.cloneDatabase(db.name, target), `Đã clone thành ${target}.`);
-                loadDatabases();
-              }
-            });
-          } }
-        ];
-        if (!db.isSystem) {
-          menuItems.push({ separator: true }, { label: 'Xóa', danger: true, action: () => openDropDbDialog(db.name) });
+      const groupablePrefixes = new Set(
+        [...prefixCounts.entries()].filter(([, count]) => count >= 2).map(([key]) => key)
+      );
+      const { entries, groupKeys } = groupDatabasesByPrefix(items, links, query ? groupablePrefixes : null);
+      lastGroupKeys = groupKeys;
+      if (!hasSavedExpandedState && groupKeys.length > 0 && expandedGroups.size === 0) {
+        expandedGroups.add(groupKeys[groupKeys.length - 1]);
+      }
+      if (toggleAllBtn) {
+        toggleAllBtn.hidden = groupKeys.length === 0 || Boolean(query);
+        const anyExpanded = groupKeys.some(key => expandedGroups.has(key));
+        toggleAllBtn.textContent = anyExpanded ? 'Thu gọn tất cả' : 'Mở tất cả';
+      }
+      if (summaryEl) {
+        summaryEl.textContent = (groupKeys.length > 0 && !query && !orphanOnly)
+          ? `${allItems.length} database · ${groupKeys.length} nhóm`
+          : `${allItems.length} database`;
+      }
+      for (const entry of entries) {
+        if (entry.type === 'group') {
+          const isExpanded = Boolean(query) || expandedGroups.has(entry.key);
+          rows.push(createGroupRow(entry, isExpanded, () => toggleGroup(entry.key)));
+          if (isExpanded) {
+            for (const db of entry.items) {
+              rows.push(createDatabaseRow(db, links, port, entry.prefix));
+            }
+          }
+        } else {
+          rows.push(createDatabaseRow(entry.db, links, port, ''));
         }
-        snekbox.dropdown.openForButton(moreBtn, menuItems);
-      }, false, 'quiet');
-      moreBtn.classList.add('button--compact');
-      moreBtn.setAttribute('aria-label', `Thêm thao tác cho ${db.name}`);
-      actCell.append(pma, importBtn, expBtn, moreBtn);
-      tr.append(nameCell, linkCell, sizeCell, actCell);
-      return tr;
-    }));
+      }
+    } else {
+      lastGroupKeys = [];
+      if (toggleAllBtn) toggleAllBtn.hidden = true;
+      if (summaryEl) summaryEl.textContent = `${allItems.length} database`;
+      const sorted = [...items].sort((a, b) => {
+        if (Boolean(a.isSystem) !== Boolean(b.isSystem)) return a.isSystem ? 1 : -1;
+        return naturalCompare(a.name, b.name);
+      });
+      for (const db of sorted) {
+        rows.push(createDatabaseRow(db, links, port, ''));
+      }
+    }
+    tbody.replaceChildren(...rows);
   }
 
   function openFor(name) {
@@ -249,6 +542,7 @@
   }
 
   function init() {
+    loadGroupingPrefs();
     document.querySelectorAll('[data-db-tab]').forEach(btn => {
       btn.addEventListener('click', () => switchSubTab(btn.dataset.dbTab));
     });
@@ -256,6 +550,16 @@
     document.querySelector('#database-open-backups')?.addEventListener('click', () => snekbox.request(() => window.api.openPath('backups')));
     document.querySelector('#database-search')?.addEventListener('input', () => renderList());
     document.querySelector('#database-orphan-only')?.addEventListener('change', () => renderList());
+    const groupCheckbox = document.querySelector('#database-group-prefix');
+    if (groupCheckbox) {
+      groupCheckbox.checked = groupByPrefix;
+      groupCheckbox.addEventListener('change', () => {
+        groupByPrefix = Boolean(groupCheckbox.checked);
+        saveGroupPref();
+        renderList();
+      });
+    }
+    document.querySelector('#database-toggle-groups')?.addEventListener('click', toggleAllGroups);
     document.querySelector('#database-create')?.addEventListener('submit', async event => {
       event.preventDefault();
       const name = document.querySelector('#database-name').value.trim();
@@ -377,5 +681,14 @@
     }
   }
 
-  snekbox.modules.database = { init, loadDatabases, renderList, openSafeRestoreDialog, openFor };
+  snekbox.modules.database = {
+    init,
+    loadDatabases,
+    renderList,
+    openSafeRestoreDialog,
+    openFor,
+    populateDbSelects,
+    groupDatabasesByPrefix,
+    splitDatabasePrefix
+  };
 })();

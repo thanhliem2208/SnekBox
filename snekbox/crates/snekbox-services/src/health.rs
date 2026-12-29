@@ -301,8 +301,8 @@ pub fn run_health(
 
         let running = service_states.get(&svc.id) == Some(&ServiceState::Running);
         for port in ports {
-            let free = check_port_free(port);
             let pid = listeners.iter().find(|l| l.port == port).map(|l| l.pid);
+            let free = check_port_free(port) && pid.is_none();
             results.push(HealthCheckItem {
                 id: format!("{}:{}", svc.id, port),
                 title: format!("{} · cổng {}", svc.display_name(), port),

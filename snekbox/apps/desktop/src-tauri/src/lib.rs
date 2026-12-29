@@ -13,8 +13,8 @@ use snekbox_core::{AppStateSnapshot, HealthReport, ServiceSummary, SiteRecord, S
 use snekbox_database::DatabaseClient;
 use snekbox_projects::LaunchSession;
 use snekbox_services::{
-    cleanup_orphans, discover_mysql_versions, existing_certificates, hosts_status,
-    is_service_installed, remember_processes, run_health, ServiceManager,
+    cleanup_orphans, discover_mysql_versions, ensure_apache_deps, existing_certificates,
+    hosts_status, is_service_installed, remember_processes, run_health, ServiceManager,
 };
 use snekbox_storage::{
     append_activity, apply_https, load_sites, performance, JobQueue, JobSpec, LayoutMode, WorkspaceLock,
@@ -596,9 +596,21 @@ pub fn run() {
                                         }
                                         if entry.0 < 3 {
                                             entry.0 += 1;
-                                            let res = {
-                                                let mut mgr = st.manager.lock().await;
-                                                mgr.start(&id, &settings).await
+                                            let res = if id == "apache" {
+                                                let registry = st.registry.read().unwrap().clone();
+                                                ensure_apache_deps(&st.paths, &settings, &registry)
+                                                    .map_err(|e| e.to_string())
+                                            } else {
+                                                Ok(())
+                                            };
+                                            let res = match res {
+                                                Ok(()) => {
+                                                    let mut mgr = st.manager.lock().await;
+                                                    mgr.start(&id, &settings)
+                                                        .await
+                                                        .map_err(|e| e.to_string())
+                                                }
+                                                Err(e) => Err(e),
                                             };
                                             match res {
                                                 Ok(_) => {
@@ -618,7 +630,7 @@ pub fn run() {
                                                         "Lỗi tự khởi động lại dịch vụ",
                                                         &id,
                                                         "error",
-                                                        &e.to_string(),
+                                                        &e,
                                                     );
                                                 }
                                             }
@@ -803,14 +815,22 @@ pub fn run() {
                             if svc.is_runnable_service()
                                 && is_service_installed(svc, &settings, &st.paths.root)
                             {
-                                let res = {
-                                    let mut mgr = st.manager.lock().await;
-                                    mgr.start(&id, &settings).await
+                                let deps_res = if id == "apache" {
+                                    ensure_apache_deps(&st.paths, &settings, &registry)
+                                        .map_err(|e| e.to_string())
+                                } else {
+                                    Ok(())
+                                };
+                                let res = match deps_res {
+                                    Ok(()) => {
+                                        let mut mgr = st.manager.lock().await;
+                                        mgr.start(&id, &settings).await.map_err(|e| e.to_string())
+                                    }
+                                    Err(e) => Err(e),
                                 };
                                 match res {
                                     Ok(_) => started_any = true,
-                                    Err(e) => {
-                                        let err = e.to_string();
+                                    Err(err) => {
                                         let _ = append_activity(
                                             &st.paths.activity_file(),
                                             "service",

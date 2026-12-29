@@ -11,7 +11,7 @@
   "args": ["--defaults-file={{runtime}}/mysql/my.ini"],
   "port": "{{mysqlPort}}",
   "templates": [
-    { "from": "templates/mysql.ini.tpl", "to": "runtime/mysql/my.ini" }
+    { "from": "templates/mysql.ini.tpl", "to": "{{runtime}}/mysql/my.ini" }
   ],
   "init": {
     "exe": "bin/mysql/{{mysqlVersion}}/bin/mysqld.exe",

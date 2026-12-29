@@ -677,6 +677,11 @@
             <input class="check-item__input" id="database-orphan-only" type="checkbox">
             <span class="check-item__label">Chưa gắn dự án</span>
           </label>
+          <label class="check-item" for="database-group-prefix">
+            <input class="check-item__input" id="database-group-prefix" type="checkbox" checked>
+            <span class="check-item__label">Gom theo tiền tố (_)</span>
+          </label>
+          <button class="button button--quiet button--compact db-bar__toggle-groups" id="database-toggle-groups" type="button" hidden>Mở tất cả</button>
           <form class="db-create-form" id="database-create">
             <input class="field field--compact" id="database-name" name="name" type="text" pattern="[A-Za-z0-9_-]{1,64}" maxlength="64" required aria-label="Tên database mới" placeholder="Tên DB mới…">
             <button class="button button--primary button--compact" type="submit">+ Tạo DB</button>

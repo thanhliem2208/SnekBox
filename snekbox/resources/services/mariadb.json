@@ -11,11 +11,11 @@
   "args": ["--defaults-file={{runtime}}/mariadb/my.ini"],
   "port": "{{mysqlPort}}",
   "templates": [
-    { "from": "templates/my.ini.tpl", "to": "runtime/mariadb/my.ini" }
+    { "from": "templates/my.ini.tpl", "to": "{{runtime}}/mariadb/my.ini" }
   ],
   "init": {
     "exe": ["bin/mariadb/mariadb11/bin/mariadb-install-db.exe", "bin/mariadb/mariadb11/bin/mysql_install_db.exe", "bin/mariadb/mariadb11/mariadb-install-db.exe", "bin/mariadb/mariadb11/mysql_install_db.exe"],
-    "args": ["--datadir={{data}}/mariadb/data"]
+    "args": ["--datadir={{mariadbDataDir}}"]
   },
   "startTimeout": 15000,
   "stopTimeout": 15000,

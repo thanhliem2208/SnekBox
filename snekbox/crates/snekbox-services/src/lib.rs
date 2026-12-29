@@ -21,8 +21,9 @@ pub use php_config::{
     prepare_phpmyadmin, read_editable_config, set_php_extension, write_editable_config,
 };
 pub use ports::{
-    check_port_free, cleanup_orphans, list_listening_ports, owned_processes, parse_netstat,
-    remember_processes, wait_for_port_free, wait_for_port_listening, ListeningPort, ProcessRecord,
+    check_port_free, cleanup_orphans, is_port_listening, list_listening_ports, owned_processes,
+    parse_netstat, remember_processes, wait_for_port_free, wait_for_port_listening, ListeningPort,
+    ProcessRecord,
 };
 pub use ssl::{certificate_paths, existing_certificates, prepare_certificates, trust_ca, SiteCertificate};
 pub use telemetry::{get_port_conflicts, get_process_metrics, get_storage_stats, get_system_metrics};

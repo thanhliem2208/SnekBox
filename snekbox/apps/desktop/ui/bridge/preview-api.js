@@ -38,7 +38,15 @@
     dbName: site.name.replaceAll('-', '_'), https: true, enabled: index !== 3,
     lastOpenedAt: ago(index * 80 + 5), adminPath: '/admin', archived: false
   }));
-  const databases = sites.map((site, index) => ({ name: site.dbName, tables: 24 + index * 8, tableCount: 24 + index * 8, sizeBytes: (index + 1) * 18 * 1024 ** 2, isSystem: false }));
+  const databases = [
+    ...sites.map((site, index) => ({ name: site.dbName, tables: 24 + index * 8, tableCount: 24 + index * 8, sizeBytes: (index + 1) * 18 * 1024 ** 2, isSystem: false })),
+    { name: '26t11_shop_a', tables: 19, tableCount: 19, sizeBytes: 12 * 1024 ** 2, isSystem: false },
+    { name: '26t11_shop_b', tables: 22, tableCount: 22, sizeBytes: 16 * 1024 ** 2, isSystem: false },
+    { name: '26t12_datthanhdan_18235', tables: 32, tableCount: 32, sizeBytes: 28 * 1024 ** 2, isSystem: false },
+    { name: '26t12_erainvest_2129526', tables: 27, tableCount: 27, sizeBytes: 24 * 1024 ** 2, isSystem: false },
+    { name: '26t12_thanhcong_2029226', tables: 35, tableCount: 35, sizeBytes: 31 * 1024 ** 2, isSystem: false },
+    { name: 'amybra', tables: 14, tableCount: 14, sizeBytes: 9 * 1024 ** 2, isSystem: false }
+  ];
   const health = { results: [
     { ok: true, title: 'Apache', detail: 'Cổng 80 và 443 sẵn sàng (mẫu).' },
     { ok: true, title: 'MariaDB', detail: 'Kết nối database thành công (mẫu).' },

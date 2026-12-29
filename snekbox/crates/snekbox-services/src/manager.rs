@@ -1,5 +1,5 @@
 use crate::php_config::prepare_phpmyadmin;
-use crate::ports::{wait_for_port_free, wait_for_port_listening};
+use crate::ports::{is_port_listening, list_listening_ports, wait_for_port_free};
 use crate::ssl::prepare_certificates;
 use crate::vhosts::write_vhosts;
 use chrono::Utc;
@@ -157,6 +157,72 @@ pub fn is_service_installed(service: &ServiceManifest, settings: &Settings, root
         .unwrap_or(false)
 }
 
+fn resolve_template_dest(dest_rel: &str, vars: &Value, root: &Path) -> PathBuf {
+    let dest = PathBuf::from(dest_rel);
+    if dest.is_absolute() {
+        return dest;
+    }
+    if let Some(rest) = dest_rel
+        .strip_prefix("runtime/")
+        .or_else(|| dest_rel.strip_prefix("runtime\\"))
+    {
+        if let Some(rt) = vars.get("runtime").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return PathBuf::from(rt).join(rest);
+        }
+    }
+    if let Some(rest) = dest_rel
+        .strip_prefix("www/")
+        .or_else(|| dest_rel.strip_prefix("www\\"))
+    {
+        if let Some(www) = vars.get("www").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return PathBuf::from(www).join(rest);
+        }
+    }
+    root.join(dest)
+}
+
+fn read_recent_service_error(
+    log_file: &Path,
+    offset: u64,
+    fallback_error_log: Option<&Path>,
+) -> String {
+    let mut text = String::new();
+    if let Ok(bytes) = fs::read(log_file) {
+        let start = (offset as usize).min(bytes.len());
+        let tail = String::from_utf8_lossy(&bytes[start..]);
+        let lines: Vec<&str> = tail
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !(line.starts_with("Started ") && line.contains("(PID ")))
+            .collect();
+        if !lines.is_empty() {
+            let from = lines.len().saturating_sub(4);
+            text = lines[from..].join(" | ");
+        }
+    }
+    if text.is_empty() {
+        if let Some(fb) = fallback_error_log {
+            if let Ok(bytes) = fs::read(fb) {
+                let tail = String::from_utf8_lossy(&bytes);
+                let lines: Vec<&str> = tail
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                if !lines.is_empty() {
+                    let from = lines.len().saturating_sub(4);
+                    text = lines[from..].join(" | ");
+                }
+            }
+        }
+    }
+    if text.chars().count() > 500 {
+        text.chars().take(500).collect()
+    } else {
+        text
+    }
+}
+
 pub fn prepare_templates(
     templates: &[TemplateEntry],
     vars: &Value,
@@ -175,12 +241,7 @@ pub fn prepare_templates(
             )));
         }
         let dest_rel = replace_value(&item.to, vars);
-        let dest = PathBuf::from(&dest_rel);
-        let dest = if dest.is_absolute() {
-            dest
-        } else {
-            root.join(dest)
-        };
+        let dest = resolve_template_dest(&dest_rel, vars, root);
         if item.once && dest.exists() {
             continue;
         }
@@ -318,6 +379,8 @@ impl ServiceManager {
             "root": self.paths.root.display().to_string(),
             "bin": self.paths.bin.display().to_string(),
             "data": self.paths.data.display().to_string(),
+            "mysqlDataDir": self.paths.db_data_dir("mysql", "default").display().to_string(),
+            "mariadbDataDir": self.paths.db_data_dir("mariadb", "default").display().to_string(),
             "runtime": self.paths.runtime.display().to_string(),
             "logs": self.paths.logs.display().to_string(),
             "www": self.paths.www.display().to_string(),
@@ -377,8 +440,12 @@ impl ServiceManager {
         let ctx = self.build_context(settings);
 
         let res = async {
-            let db_dir = self.paths.db_root_dir(id, "default");
-            fs::create_dir_all(&db_dir)?;
+            fs::create_dir_all(&self.paths.logs)?;
+            fs::create_dir_all(self.paths.service_runtime_dir(id))?;
+            if service.init.is_some() || matches!(id, "mysql" | "mariadb") {
+                let db_dir = self.paths.db_root_dir(id, "default");
+                fs::create_dir_all(&db_dir)?;
+            }
 
             let mut ssl_port_opt = None;
             let mut apache_cfg_out = None;
@@ -397,9 +464,14 @@ impl ServiceManager {
             let ports = Self::collect_ports(&service, &ctx, ssl_port_opt);
             for port in &ports {
                 if !wait_for_port_free(*port, 2500).await {
+                    let pid_suffix = list_listening_ports()
+                        .ok()
+                        .and_then(|list| list.into_iter().find(|item| item.port == *port))
+                        .map(|item| format!(" (PID {})", item.pid))
+                        .unwrap_or_default();
                     return Err(SnekBoxError::Conflict(format!(
-                        "Cổng {} đang được sử dụng. Dừng chương trình đang giữ cổng hoặc đổi cổng trong Cài đặt.",
-                        port
+                        "Cổng {} đang được sử dụng{}. Dừng chương trình đang giữ cổng hoặc đổi cổng trong Cài đặt.",
+                        port, pid_suffix
                     )));
                 }
             }
@@ -431,7 +503,15 @@ impl ServiceManager {
                     let init_manifest = spec_to_manifest(&service, init_spec);
                     let init_cmd = resolve_command(&init_manifest, &ctx, &self.paths.root)?;
                     let timeout_ms = service.command_timeout.unwrap_or(60_000);
-                    let out = run_blocking_command(&init_cmd, timeout_ms)?;
+                    let out = match run_blocking_command(&init_cmd, timeout_ms) {
+                        Ok(out) => out,
+                        Err(err) => {
+                            if let Ok(logger) = self.ensure_logger(id) {
+                                logger.write(&err.to_string());
+                            }
+                            return Err(err);
+                        }
+                    };
                     let logger = self.ensure_logger(id)?;
                     if !out.is_empty() {
                         logger.write(&out);
@@ -458,6 +538,9 @@ impl ServiceManager {
             if let Some(parent) = log_file_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
+            let log_offset = fs::metadata(&log_file_path).map(|m| m.len()).unwrap_or(0);
+            let fallback_err = matches!(id, "apache" | "mysql" | "mariadb")
+                .then(|| self.paths.logs.join(format!("{}-error.log", id)));
             let (stdout_cfg, stderr_cfg) = match OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -501,7 +584,50 @@ impl ServiceManager {
             if !ports.is_empty() {
                 let timeout = service.start_timeout.unwrap_or(15_000);
                 for port in ports {
-                    wait_for_port_listening(port, timeout).await?;
+                    let started = Instant::now();
+                    loop {
+                        if let Some(mc) = self.children.get_mut(id) {
+                            if let Ok(Some(status)) = mc.child.try_wait() {
+                                let detail = read_recent_service_error(
+                                    &log_file_path,
+                                    log_offset,
+                                    fallback_err.as_deref(),
+                                );
+                                let msg = if detail.is_empty() {
+                                    format!(
+                                        "{} exited before startup: {:?}. Xem Log để biết chi tiết.",
+                                        id,
+                                        status.code()
+                                    )
+                                } else {
+                                    format!(
+                                        "{} exited before startup: {:?}. {}",
+                                        id,
+                                        status.code(),
+                                        detail
+                                    )
+                                };
+                                return Err(SnekBoxError::Service(msg));
+                            }
+                        }
+                        if is_port_listening(port) {
+                            break;
+                        }
+                        if started.elapsed() >= Duration::from_millis(timeout) {
+                            let detail = read_recent_service_error(
+                                &log_file_path,
+                                log_offset,
+                                fallback_err.as_deref(),
+                            );
+                            let msg = if detail.is_empty() {
+                                format!("Quá thời gian chờ cổng {} mở.", port)
+                            } else {
+                                format!("Quá thời gian chờ cổng {} mở. {}", port, detail)
+                            };
+                            return Err(SnekBoxError::Service(msg));
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 }
             } else {
                 let settle = service.settle_ms.unwrap_or(200);
@@ -510,11 +636,26 @@ impl ServiceManager {
 
             if let Some(mc) = self.children.get_mut(id) {
                 if let Ok(Some(status)) = mc.child.try_wait() {
-                    return Err(SnekBoxError::Service(format!(
-                        "{} exited before startup: {:?}. Xem Log để biết chi tiết.",
-                        id,
-                        status.code()
-                    )));
+                    let detail = read_recent_service_error(
+                        &log_file_path,
+                        log_offset,
+                        fallback_err.as_deref(),
+                    );
+                    let msg = if detail.is_empty() {
+                        format!(
+                            "{} exited before startup: {:?}. Xem Log để biết chi tiết.",
+                            id,
+                            status.code()
+                        )
+                    } else {
+                        format!(
+                            "{} exited before startup: {:?}. {}",
+                            id,
+                            status.code(),
+                            detail
+                        )
+                    };
+                    return Err(SnekBoxError::Service(msg));
                 }
             }
 
@@ -689,5 +830,103 @@ mod tests {
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(&dest, b"<?php").unwrap();
         assert!(is_service_installed(&manifest, &settings, tmp.path()));
+    }
+
+    #[test]
+    fn prepares_bundled_templates_into_v2_runtime_and_v2_db_datadir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let resources_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+        let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), resources_dir.clone()).unwrap();
+        let services_dir = resources_dir.join("services");
+        let mut manifests = HashMap::new();
+        for name in ["mysql", "mariadb", "apache"] {
+            let raw = fs::read_to_string(services_dir.join(format!("{}.json", name))).unwrap();
+            let manifest: ServiceManifest = serde_json::from_str(&raw).unwrap();
+            manifests.insert(name.to_string(), manifest);
+        }
+        let mgr = ServiceManager::new(ws.clone(), manifests.clone());
+        let settings = Settings::default();
+        let ctx = mgr.build_context(&settings);
+        for name in ["mysql", "mariadb", "apache"] {
+            prepare_templates(&manifests[name].templates, &ctx, &ws.root, &resources_dir).unwrap();
+        }
+
+        let mysql_ini = ws.runtime.join("mysql/my.ini");
+        let mariadb_ini = ws.runtime.join("mariadb/my.ini");
+        let httpd_conf = ws.runtime.join("apache/httpd.conf");
+        let www_index = ws.www.join("index.php");
+        assert!(mysql_ini.exists());
+        assert!(mariadb_ini.exists());
+        assert!(httpd_conf.exists());
+        assert!(www_index.exists());
+        assert!(!ws.root.join("runtime").exists());
+
+        let mysql_content = fs::read_to_string(&mysql_ini).unwrap();
+        let mariadb_content = fs::read_to_string(&mariadb_ini).unwrap();
+        let expected_mysql_data = ws.db_data_dir("mysql", "default").display().to_string().replace('\\', "/");
+        let expected_mariadb_data = ws.db_data_dir("mariadb", "default").display().to_string().replace('\\', "/");
+        assert!(mysql_content.contains(&expected_mysql_data));
+        assert!(mariadb_content.contains(&expected_mariadb_data));
+    }
+
+    #[test]
+    fn redirects_legacy_relative_runtime_template_into_v2_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source_root = tmp.path().join("src");
+        fs::create_dir_all(source_root.join("templates")).unwrap();
+        fs::write(source_root.join("templates/app.conf.tpl"), "port={{port}}").unwrap();
+        let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), source_root.clone()).unwrap();
+        let templates = vec![TemplateEntry {
+            from: "templates/app.conf.tpl".into(),
+            to: "runtime/custom/app.conf".into(),
+            once: false,
+        }];
+        let vars = json!({
+            "runtime": ws.runtime.display().to_string(),
+            "www": ws.www.display().to_string(),
+            "port": 8080
+        });
+        prepare_templates(&templates, &vars, &ws.root, &source_root).unwrap();
+        assert!(ws.runtime.join("custom/app.conf").exists());
+        assert!(!ws.root.join("runtime").exists());
+    }
+
+    #[test]
+    fn start_fails_fast_when_child_exits_before_port_opens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), tmp.path().join("bundled")).unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        #[cfg(target_os = "windows")]
+        let manifest_json = json!({
+            "id": "flaky",
+            "name": "Flaky",
+            "type": "service",
+            "command": "echo boom-config-error 1>&2 & exit /b 1",
+            "port": port,
+            "startTimeout": 15000
+        });
+        #[cfg(not(target_os = "windows"))]
+        let manifest_json = json!({
+            "id": "flaky",
+            "name": "Flaky",
+            "type": "service",
+            "command": "echo boom-config-error >&2; exit 1",
+            "port": port,
+            "startTimeout": 15000
+        });
+        let manifest: ServiceManifest = serde_json::from_value(manifest_json).unwrap();
+        let mut map = HashMap::new();
+        map.insert("flaky".to_string(), manifest);
+        let mut mgr = ServiceManager::new(ws, map);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let started = Instant::now();
+        let res = rt.block_on(mgr.start("flaky", &Settings::default()));
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "took too long: {:?}", elapsed);
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("boom-config-error"), "unexpected error: {}", err);
     }
 }
