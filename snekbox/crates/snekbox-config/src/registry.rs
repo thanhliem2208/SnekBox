@@ -38,7 +38,7 @@ pub fn validate_manifest(manifest: &ServiceManifest) -> Result<()> {
         ));
     }
     if let Some(ref t) = manifest.service_type {
-        if !matches!(t.as_str(), "runtime" | "service" | "webapp") {
+        if !matches!(t.as_str(), "runtime" | "service" | "webapp" | "tool") {
             return Err(SnekBoxError::Validation("Loại manifest không hợp lệ.".into()));
         }
     }
@@ -187,6 +187,10 @@ mod tests {
         let data = load_registry(&bundled, &custom, &tmp.join("bin"));
         assert!(data.errors.is_empty(), "errors: {:?}", data.errors);
         assert!(data.services.len() >= 15);
+        let by_id = data.by_id_map();
+        for id in ["adminer", "cloudflared"] {
+            assert_eq!(by_id[id].effective_type(), "tool");
+        }
         assert!(data.services.iter().any(|s| s.id == "php-8_5" && s.is_php()));
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -953,17 +953,25 @@ mod tests {
         let token = CancellationToken::new();
         let output = target.clone();
         let job_token = token.clone();
-        let task = tokio::spawn(async move { DatabaseClient::write_cancellable_dump(command, &output, &job_token).await });
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut task = tokio::spawn(async move { DatabaseClient::write_cancellable_dump(command, &output, &job_token).await });
+        let partial_written = async {
             loop {
                 if fs::read_dir(directory.path()).unwrap().filter_map(|entry| entry.ok()).any(|entry| {
-                    entry.path() != target && entry.metadata().is_ok_and(|meta| meta.len() > 0)
+                    let path = entry.path();
+                    path != target
+                        && fs::File::open(path)
+                            .and_then(|file| file.metadata())
+                            .is_ok_and(|metadata| metadata.len() > 0)
                 }) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        };
+        tokio::select! {
+            result = &mut task => panic!("Export ended before writing a partial dump: {result:?}"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(15), partial_written) => result.unwrap(),
+        }
         token.cancel();
         let error = tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap().unwrap_err();
         assert!(error.to_string().contains("Đã hủy"));

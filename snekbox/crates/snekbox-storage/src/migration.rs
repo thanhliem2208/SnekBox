@@ -839,10 +839,14 @@ mod tests {
         let bundled = tmp.path().join("bundled");
         let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), bundled).unwrap();
         let old_tmp = ws.tmp.join("stale.tmp");
-        fs::write(&old_tmp, b"abc").unwrap();
+        let file = fs::File::create(&old_tmp).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(7200))
+            .unwrap();
+        drop(file);
 
-        let plan = cleanup_preview(&ws, 0, 0).unwrap();
+        let plan = cleanup_preview(&ws, 1, 1).unwrap();
         assert_eq!(plan.items.len(), 1);
+        assert_eq!(Path::new(&plan.items[0].path), old_tmp);
         let result = cleanup_apply(&ws, &plan.plan_id).unwrap();
         assert_eq!(result.removed_count, 1);
         assert!(!old_tmp.exists());

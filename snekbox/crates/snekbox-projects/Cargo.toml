@@ -10,7 +10,6 @@ snekbox-storage.workspace = true
 snekbox-services.workspace = true
 snekbox-database.workspace = true
 snekbox-git.workspace = true
-snekbox-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

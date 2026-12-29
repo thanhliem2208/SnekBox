@@ -9,4 +9,3 @@ serde_json.workspace = true
 thiserror.workspace = true
 regex.workspace = true
 unicode-normalization.workspace = true
-chrono.workspace = true
