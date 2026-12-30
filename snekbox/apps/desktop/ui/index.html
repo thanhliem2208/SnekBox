@@ -2098,22 +2098,27 @@
             </label>
             <div class="scaffold-row">
               <select class="field" id="scaffold-parent-mode" name="parentMode" aria-label="Chế độ thư mục cha">
-                <option class="field__option" value="existing">Chọn thư mục có sẵn trong www/</option>
+                <option class="field__option" value="existing">Chọn thư mục cha có sẵn</option>
                 <option class="field__option" value="new">Tạo thư mục cha mới</option>
-                <option class="field__option" value="root">Thư mục gốc www/</option>
+                <option class="field__option" value="root">Dùng trực tiếp gốc đích</option>
               </select>
               <select class="field" id="scaffold-parent-select" name="parentExisting" aria-label="Chọn thư mục cha"></select>
               <input class="field" id="scaffold-parent-new" name="parentNew" type="text" placeholder="ví dụ: 26t12" hidden>
             </div>
+            <div class="scaffold-root">
+              <code class="scaffold-path-box__code" id="scaffold-destination-root"></code>
+              <button class="btn btn--ghost" id="scaffold-pick-destination" type="button">Chọn gốc đích</button>
+              <button class="btn btn--ghost" id="scaffold-refresh-roots" type="button">Làm mới</button>
+            </div>
             <div class="scaffold-path-box">
-              <code class="scaffold-path-box__code" id="scaffold-path-preview">www/</code>
+              <code class="scaffold-path-box__code" id="scaffold-path-preview"></code>
               <span class="scaffold-path-box__badge" id="scaffold-parent-status">Thư mục gốc</span>
             </div>
             <div class="deploy-grid-2">
               <label class="form-field" for="scaffold-access-mode">
                 <span class="form-field__label">Kiểu đường dẫn</span>
                 <select class="field" id="scaffold-access-mode" name="accessMode">
-                  <option class="field__option" value="vhost">Domain ảo (.test)</option>
+                  <option class="field__option" value="vhost">Domain ảo</option>
                   <option class="field__option" value="path">Đường dẫn đích (localhost)</option>
                 </select>
               </label>
@@ -2130,9 +2135,15 @@
 
           <section class="scaffold-section" data-wiz-pane="2" hidden>
             <h3 class="scaffold-section__title">2. Chọn mã nguồn</h3>
+            <div class="scaffold-root">
+              <code class="scaffold-path-box__code" id="scaffold-source-root"></code>
+              <button class="btn btn--ghost" id="scaffold-pick-source" type="button">Chọn gốc nguồn</button>
+              <button class="btn btn--ghost" id="scaffold-source-use-destination" type="button">Dùng gốc đích</button>
+            </div>
             <div class="scaffold-row">
               <select class="field" id="scaffold-source-type" name="sourceType">
-                <option class="field__option" value="folder">Clone từ dự án trong www</option>
+                <option class="field__option" value="folder">Sao chép dự án có sẵn</option>
+                <option class="field__option" value="blank">Tạo dự án PHP trống</option>
                 <option class="field__option" value="zip">Giải nén từ file .zip</option>
                 <option class="field__option" value="git">Clone từ Git repository</option>
               </select>
@@ -2148,7 +2159,7 @@
               <span class="item-name__sub" id="scaffold-zip-picked-label">Mặc định từ danh sách</span>
             </div>
             <select class="field" id="scaffold-speed-mode" name="speedMode">
-              <option class="field__option" value="turbo">Siêu tốc (robocopy /MT:64 + Junction node_modules &amp; vendor)</option>
+              <option class="field__option" value="turbo">Sao chép nhanh (bỏ cache, liên kết thư viện khi có thể)</option>
               <option class="field__option" value="full">Độc lập hoàn toàn (sao chép toàn bộ)</option>
             </select>
           </section>
@@ -2199,7 +2210,7 @@
           <section class="scaffold-section" data-wiz-pane="4" hidden>
             <h3 class="scaffold-section__title">4. Xác nhận &amp; Tùy chọn sau khi tạo</h3>
             <div class="check-list" id="scaffold-summary-list"></div>
-            <div class="deploy-checks">
+            <div class="deploy-checks" id="scaffold-confirm-options">
               <label class="check-item" for="scaffold-overwrite">
                 <input class="check-item__input" id="scaffold-overwrite" name="overwrite" type="checkbox">
                 <span class="check-item__label">Ghi đè thư mục đã có</span>
@@ -2225,7 +2236,7 @@
                 <span class="check-item__label">Chạy composer install sau khi tạo</span>
               </label>
             </div>
-            <div class="install-progress" id="scaffold-progress-box" hidden>
+            <div class="install-progress" id="scaffold-progress-box" aria-live="polite" hidden>
               <label class="form-field__label" for="scaffold-progress-bar" id="scaffold-progress-label">Đang tạo…</label>
               <progress class="install-progress__bar" id="scaffold-progress-bar" max="100" value="0"></progress>
             </div>
@@ -2256,6 +2267,7 @@
         <button class="button button--quiet" id="scaffold-prev-btn" type="button" hidden>← Quay lại</button>
         <button class="button button--quiet" id="scaffold-close-btn" type="button">Hủy</button>
         <button class="button button--primary" id="scaffold-next-btn" type="button">Tiếp theo →</button>
+        <button class="button button--primary" id="scaffold-retry-btn" type="button" hidden>Thử lại bước lỗi</button>
         <button class="button button--primary" id="scaffold-submit-btn" type="submit" hidden>⚡ Tạo dự án</button>
       </footer>
     </form>

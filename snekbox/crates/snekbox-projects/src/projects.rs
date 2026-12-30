@@ -187,6 +187,7 @@ pub fn save_preset(file: &Path, raw: &Value) -> Result<ProjectPreset> {
         source_type: match raw.get("sourceType").and_then(|v| v.as_str()) {
             Some("zip") => "zip".into(),
             Some("git") => "git".into(),
+            Some("blank") => "blank".into(),
             _ => "folder".into(),
         },
         source_path: raw

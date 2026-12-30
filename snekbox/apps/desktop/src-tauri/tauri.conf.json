@@ -12,8 +12,8 @@
       {
         "label": "main",
         "title": "SnekBox 2.1",
-        "width": 1280,
-        "height": 820,
+        "width": 1088,
+        "height": 697,
         "minWidth": 960,
         "minHeight": 640,
         "resizable": true,

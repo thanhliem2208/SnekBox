@@ -17,5 +17,6 @@ pub use projects::{
 };
 pub use scaffold::{
     current_month_folder, list_parents, list_sources, list_sql_samples, normalize_parent_name,
-    normalize_project_name, random_key, read_env_template, render_env, scaffold_project,
+    normalize_project_name, random_key, read_env_template, render_env, scaffold_destination,
+    scaffold_project,
 };

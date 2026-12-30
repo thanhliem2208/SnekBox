@@ -9,7 +9,7 @@ use snekbox_projects::{
     discover_project_log_files, get_site_workspace_prefs, inspect_site_php_environment,
     list_parents, list_sources, load_presets, open_file_at_line, open_in_editor, random_key,
     read_env_template, read_project_env, remove_preset, rename_project, reset_launch_session,
-    run_composer_command, save_preset, save_workspace_prefs, scaffold_project, write_project_env,
+    run_composer_command, save_preset, save_workspace_prefs, scaffold_destination, scaffold_project, write_project_env,
     LaunchSession, ProjectPreset, WorkspacePrefs,
 };
 use snekbox_services::{
@@ -33,17 +33,57 @@ fn find_site(st: &AppState, name: &str) -> Result<snekbox_core::SiteRecord, Stri
         .ok_or_else(|| format!("Không tìm thấy dự án \"{}\".", name))
 }
 
+fn resolve_scaffold_root(path: &std::path::Path) -> snekbox_core::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(snekbox_core::SnekBoxError::Validation("Cần chọn đường dẫn tuyệt đối.".into()));
+    }
+    let root = path.canonicalize()?;
+    if !root.is_dir() {
+        return Err(snekbox_core::SnekBoxError::Validation("Hãy chọn một thư mục.".into()));
+    }
+    if cfg!(windows) {
+        let display = root.to_string_lossy();
+        if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{}", unc)));
+        }
+        if let Some(drive) = display.strip_prefix(r"\\?\") {
+            if drive.as_bytes().get(1) == Some(&b':') {
+                return Ok(PathBuf::from(drive));
+            }
+        }
+    }
+    Ok(root)
+}
+
 #[tauri::command]
-pub fn scaffold_info(st: State<'_, AppState>) -> IpcResponse<Value> {
+pub fn scaffold_info(st: State<'_, AppState>, destination_root: Option<String>, source_root: Option<String>) -> IpcResponse<Value> {
     let settings = st.settings.read().unwrap().clone();
-    let parents = list_parents(&st.paths.www);
+    let www = destination_root.map(PathBuf::from).unwrap_or_else(|| st.paths.www.clone());
+    let source = source_root.map(PathBuf::from).unwrap_or_else(|| www.clone());
+    let www = match resolve_scaffold_root(&www) {
+        Ok(path) => path,
+        Err(err) => return IpcResponse::err(format!("Không đọc được {}. {}", www.display(), err)),
+    };
+    let source = match resolve_scaffold_root(&source) {
+        Ok(path) => path,
+        Err(err) => return IpcResponse::err(format!("Không đọc được {}. {}", source.display(), err)),
+    };
+    let parents = match list_parents(&www) {
+        Ok(parents) => parents,
+        Err(err) => return IpcResponse::err(format!("Không đọc được {}. {}", www.display(), err)),
+    };
+    if let Err(err) = std::fs::read_dir(&source) {
+        return IpcResponse::err(format!("Không đọc được {}. {}", source.display(), err));
+    }
     let sources = list_sources(
-        &st.paths.www,
-        &st.paths.www.join("toolv2"),
+        &source,
+        &source.join("toolv2"),
         &st.paths.sql_samples,
     );
     IpcResponse::ok(json!({
-        "www": st.paths.www.display().to_string(),
+        "www": www.display().to_string(),
+        "sourceRoot": source.display().to_string(),
+        "externalRoot": www.canonicalize().ok() != st.paths.www.canonicalize().ok(),
         "sqlSamplesDir": st.paths.sql_samples.display().to_string(),
         "currentMonth": parents["currentMonth"],
         "parents": parents["parents"],
@@ -55,6 +95,20 @@ pub fn scaffold_info(st: State<'_, AppState>) -> IpcResponse<Value> {
         "httpsAllSites": settings.https_all_sites,
         "tld": settings.tld
     }))
+}
+
+#[tauri::command]
+pub fn scaffold_preview(
+    destination_root: String,
+    parent_mode: String,
+    parent: String,
+    project_name: String,
+) -> IpcResponse<String> {
+    IpcResponse::from_result(
+        resolve_scaffold_root(&PathBuf::from(destination_root))
+            .and_then(|root| scaffold_destination(&root, &parent_mode, &parent, &project_name))
+            .map(|path| path.display().to_string()),
+    )
 }
 
 #[tauri::command]
@@ -72,12 +126,70 @@ pub async fn scaffold_create(
         return Ok(IpcResponse::err(e));
     }
     st.emit_status(&app);
-    let res = (|| -> Result<Value, String> {
+    let prepared = (|| -> Result<(Value, Value), String> {
         let settings = st.settings.read().unwrap().clone();
         let by_id = st.registry.read().unwrap().by_id_map();
+        let string = |key| value.get(key).and_then(Value::as_str).unwrap_or("");
+        let www = value.get("destinationRoot").and_then(Value::as_str).map(PathBuf::from)
+            .unwrap_or_else(|| st.paths.www.clone());
+        let www = resolve_scaffold_root(&www).map_err(|e| e.to_string())?;
+        let project_name = string("projectName");
+        let parent = string("parent");
+        let parent_mode = value.get("parentMode").and_then(Value::as_str).unwrap_or_else(|| {
+            if parent.is_empty() {
+                "root"
+            } else if www.join(snekbox_projects::normalize_parent_name(parent)).is_dir() {
+                "existing"
+            } else {
+                "new"
+            }
+        });
+        let destination = scaffold_destination(&www, parent_mode, parent, project_name)
+            .map_err(|e| e.to_string())?;
+        if (value.get("destinationRoot").is_some() || value.get("expectedDestination").is_some())
+            && destination != PathBuf::from(string("expectedDestination"))
+        {
+            return Err("Đường dẫn đích đã thay đổi. Hãy kiểm tra lại.".into());
+        }
+        let access_mode = value.get("accessMode").and_then(Value::as_str).unwrap_or("path");
+        if !matches!(access_mode, "path" | "vhost") {
+            return Err("Kiểu đường dẫn không hợp lệ.".into());
+        }
+        if access_mode == "path" && www.canonicalize().ok() != st.paths.www.canonicalize().ok() {
+            return Err("Hãy dùng domain ảo cho dự án nằm ngoài gốc SnekBox.".into());
+        }
+        let site_name = snekbox_core::normalize_site_name(project_name);
+        let existing_destination = destination.canonicalize().ok();
+        if load_sites(&st.paths, &settings).map_err(|e| e.to_string())?.iter().any(|site| {
+            site.name == site_name && (existing_destination.is_none()
+                || PathBuf::from(&site.directory).canonicalize().ok() != existing_destination)
+        }) {
+            return Err(format!("Domain của {} đã dùng cho thư mục khác.", site_name));
+        }
+        let php: &str = if access_mode == "path" || string("phpRuntime").is_empty() {
+            &settings.php_runtime
+        } else {
+            string("phpRuntime")
+        };
+        if !by_id.get(php).is_some_and(|service| {
+            service.is_php() && is_service_installed(service, &settings, &st.paths.root)
+        })
+        {
+            return Err("Chọn phiên bản PHP đã cài đặt trước khi tạo dự án.".into());
+        }
+        let source_type = value.get("sourceType").and_then(Value::as_str).unwrap_or("folder");
+        if source_type == "folder" {
+            if let Some(path) = value.get("sourceRoot").and_then(Value::as_str) {
+                let source_root = resolve_scaffold_root(&PathBuf::from(path)).map_err(|e| e.to_string())?;
+                let source = resolve_scaffold_root(&PathBuf::from(string("sourcePath"))).map_err(|e| e.to_string())?;
+                if !source.starts_with(source_root) {
+                    return Err("Thư mục nguồn đã thay đổi. Hãy quét lại gốc nguồn.".into());
+                }
+            }
+        }
         let db_mode = value.get("dbMode").and_then(|v| v.as_str()).unwrap_or("none");
         let db_client = if db_mode != "none" {
-            DatabaseClient::from_workspace(&st.paths, &settings).ok()
+            Some(DatabaseClient::from_workspace(&st.paths, &settings).map_err(|e| e.to_string())?)
         } else {
             None
         };
@@ -87,12 +199,17 @@ pub async fn scaffold_create(
                 env_vars.insert(k.clone(), v.as_str().unwrap_or("").to_string());
             }
         }
+        if db_mode == "none" {
+            env_vars.remove("dbDatabase");
+            env_vars.remove("DB_DATABASE");
+        }
         let app_clone = app.clone();
         let created = scaffold_project(
-            &st.paths.www,
-            value.get("parent").and_then(|v| v.as_str()).unwrap_or(""),
-            value.get("projectName").and_then(|v| v.as_str()).unwrap_or(""),
-            value.get("sourceType").and_then(|v| v.as_str()).unwrap_or("folder"),
+            &www,
+            parent_mode,
+            parent,
+            project_name,
+            source_type,
             value.get("sourcePath").and_then(|v| v.as_str()).unwrap_or(""),
             value.get("gitUrl").and_then(|v| v.as_str()).unwrap_or(""),
             value.get("speedMode").and_then(|v| v.as_str()).unwrap_or("turbo"),
@@ -100,48 +217,51 @@ pub async fn scaffold_create(
             value.get("overwriteDb").and_then(|v| v.as_bool()).unwrap_or(false),
             &env_vars,
             db_client.as_ref(),
-            value.get("dbName").and_then(|v| v.as_str()).unwrap_or(""),
+            if db_mode == "none" { "" } else { string("dbName") },
             db_mode,
             value.get("sqlFile").and_then(|v| v.as_str()).unwrap_or(""),
             value.get("cloneFromDb").and_then(|v| v.as_str()).unwrap_or(""),
             &st.paths.job_tmp_dir("scaffold"),
+            &st.paths.backups.join("database/scaffold"),
             |p| {
                 let _ = app_clone.emit("scaffold-progress", p);
             },
         )
         .map_err(|e| e.to_string())?;
-        let site_name = created["siteName"].as_str().unwrap_or("");
-        let mut patch = json!({ "name": site_name, "enabled": false });
-        if let Some(parent) = created["parent"].as_str() {
-            if !parent.is_empty() {
-                patch["path"] = created["destDir"].clone();
-            }
-        }
-        if let Some(php) = value.get("phpRuntime").and_then(|v| v.as_str()) {
-            if !php.is_empty() {
-                patch["php"] = Value::String(php.to_string());
-            }
+        let mut patch = json!({
+            "name": created["siteName"],
+            "enabled": access_mode == "vhost",
+            "path": created["destDir"],
+            "php": php
+        });
+        if db_mode != "none" {
+            patch["dbName"] = created["dbName"].clone();
         }
         if let Some(https) = value.get("https").and_then(|v| v.as_bool()) {
             patch["https"] = Value::Bool(https);
         }
-        let _ = set_site(&st.paths, &settings, &by_id, &patch);
-        let list = apply_https(
-            load_sites(&st.paths, &settings).map_err(|e| e.to_string())?,
-            &settings,
-        );
-        let _ = prepare_certificates(&st.paths, &list);
-        let _ = write_vhosts(&st.paths, &settings, &by_id, None);
-        let _ = append_activity(
-            &st.paths.activity_file(),
-            "scaffold",
-            "Tạo nhanh dự án",
-            site_name,
-            "ok",
-            "",
-        );
-        Ok(json!({ "result": created, "sites": list }))
+        Ok((created, patch))
     })();
+    let res = match prepared {
+        Ok((created, patch)) => {
+            let reply = super::sites::set_site(app.clone(), st.clone(), patch.clone()).await;
+            let (sites, error) = match reply {
+                Ok(IpcResponse::Ok { data, .. }) => (Some(data), None),
+                Ok(IpcResponse::Err { error, .. }) => (None, Some(error)),
+                Err(error) => (None, Some(error)),
+            };
+            let _ = append_activity(
+                &st.paths.activity_file(),
+                "scaffold",
+                "Tạo nhanh dự án",
+                created["siteName"].as_str().unwrap_or(""),
+                if error.is_some() { "warning" } else { "ok" },
+                error.as_deref().unwrap_or(""),
+            );
+            Ok(json!({ "result": created, "sites": sites, "siteError": error, "sitePatch": patch }))
+        }
+        Err(error) => Err(error),
+    };
     st.end_busy();
     st.emit_status(&app);
     match res {

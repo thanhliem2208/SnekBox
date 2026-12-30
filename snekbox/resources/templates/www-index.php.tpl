@@ -1,416 +1,611 @@
 <?php
-$dbOk = false;
-$dbVersion = 'Chưa kết nối';
-if (function_exists('mysqli_connect')) {
-    try {
-        $conn = @mysqli_connect('127.0.0.1', 'root', '', '', {{mysqlPort}});
-        if ($conn) {
-            $dbOk = true;
-            $dbVersion = mysqli_get_server_info($conn) ?: 'Đã kết nối';
-            mysqli_close($conn);
+function escapeLocalhost($value): string
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function localhostProject(string $directory, array $segments): ?array
+{
+    $group = count($segments) > 1 ? $segments[0] : '';
+    if (is_file($directory . '/artisan') && is_file($directory . '/public/index.php')) {
+        $type = 'Laravel';
+        $segments[] = 'public';
+    } elseif (is_file($directory . '/index.php') || is_file($directory . '/index.html') || is_file($directory . '/index.htm')) {
+        $type = is_file($directory . '/wp-load.php') ? 'WordPress' : (is_file($directory . '/index.php') ? 'PHP' : 'HTML');
+    } elseif (is_file($directory . '/public/index.php')) {
+        $type = 'PHP';
+        $segments[] = 'public';
+    } else {
+        return null;
+    }
+
+    return [
+        'name' => basename($directory),
+        'group' => $group,
+        'type' => $type,
+        'url' => '/' . implode('/', array_map('rawurlencode', $segments)) . '/',
+    ];
+}
+
+function localhostDirectories(string $directory): Generator
+{
+    $ignored = ['vendor', 'node_modules', 'toolv2', 'phpmyadmin'];
+    foreach (@scandir($directory) ?: [] as $name) {
+        if ($name[0] === '.' || in_array(strtolower($name), $ignored, true)) {
+            continue;
         }
-    } catch (Throwable $e) {
-        $dbVersion = 'Chưa kết nối';
+
+        $path = $directory . DIRECTORY_SEPARATOR . $name;
+        if (is_dir($path) && !is_link($path) && realpath($path) === $path) {
+            yield $name => $path;
+        }
     }
 }
-$docRoot = htmlspecialchars(__DIR__, ENT_QUOTES, 'UTF-8');
-$phpVer = htmlspecialchars(PHP_VERSION, ENT_QUOTES, 'UTF-8');
-$phpSapi = htmlspecialchars(PHP_SAPI, ENT_QUOTES, 'UTF-8');
-$memLimit = htmlspecialchars((string) ini_get('memory_limit'), ENT_QUOTES, 'UTF-8');
-$serverSoft = htmlspecialchars($_SERVER['SERVER_SOFTWARE'] ?? 'Apache', ENT_QUOTES, 'UTF-8');
-$tld = '{{tld}}';
 
-$checkExts = ['mysqli', 'pdo_mysql', 'mbstring', 'openssl', 'curl', 'gd', 'zip', 'intl', 'fileinfo'];
+$root = realpath(__DIR__) ?: __DIR__;
+$workspace = dirname($root);
+$environment = is_file($workspace . '/snekbox.json') ? 'SnekBox' : (is_file($workspace . '/laragon.exe') ? 'Laragon' : 'Localhost');
+$server = strtok($_SERVER['SERVER_SOFTWARE'] ?? 'PHP', ' ') ?: 'PHP';
+$extensions = ['mysqli', 'pdo_mysql', 'mbstring', 'openssl', 'curl', 'gd', 'zip', 'intl', 'fileinfo'];
 $projects = [];
-foreach (scandir(__DIR__) ?: [] as $entry) {
-    if ($entry === '.' || $entry === '..' || $entry[0] === '.') continue;
-    $full = __DIR__ . DIRECTORY_SEPARATOR . $entry;
-    if (!is_dir($full)) continue;
-    $type = 'PHP';
-    if (file_exists($full . DIRECTORY_SEPARATOR . 'artisan')) $type = 'Laravel';
-    elseif (file_exists($full . DIRECTORY_SEPARATOR . 'wp-config.php') || file_exists($full . DIRECTORY_SEPARATOR . 'wp-load.php')) $type = 'WordPress';
-    $projects[] = ['name' => $entry, 'type' => $type];
+
+foreach (localhostDirectories($root) as $name => $directory) {
+    $project = localhostProject($directory, [$name]);
+    if ($project !== null) {
+        $projects[] = $project;
+        continue;
+    }
+
+    foreach (localhostDirectories($directory) as $child => $childDirectory) {
+        $project = localhostProject($childDirectory, [$name, $child]);
+        if ($project !== null) {
+            $projects[] = $project;
+        }
+    }
 }
+
+usort($projects, static function (array $left, array $right): int {
+    return strnatcasecmp($left['name'], $right['name']) ?: strnatcasecmp($left['group'], $right['group']);
+});
 ?><!doctype html>
-<html class="doc" lang="vi">
-<head class="doc__head">
-  <meta class="doc__meta" charset="utf-8">
-  <meta class="doc__meta" name="viewport" content="width=device-width, initial-scale=1">
-  <title class="doc__title">SnekBox · Localhost</title>
-  <style class="doc__style">
-    .doc {
-      color-scheme: dark;
-      background: #070a11;
-    }
-    .page {
-      margin: 0;
-      min-block-size: 100vh;
-      padding: clamp(18px, 3.5vw, 40px);
-      color: #f8fafc;
-      font: clamp(13px, 1.15vw, 14px)/1.55 "Segoe UI", system-ui, -apple-system, sans-serif;
-      background:
-        radial-gradient(ellipse 68% 42% at 55% -12%, rgba(139, 119, 255, 0.22), transparent 65%),
-        radial-gradient(ellipse 45% 32% at 95% 12%, rgba(56, 189, 248, 0.1), transparent 60%),
-        radial-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px) 0 0 / 22px 22px,
-        #070a11;
-      -webkit-font-smoothing: antialiased;
-    }
-    .shell {
-      inline-size: 100%;
-      max-inline-size: 66rem;
-      margin-inline: auto;
-      display: grid;
-      gap: 18px;
-    }
-    .navbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-      padding: 10px 16px;
-      border-radius: 14px;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(15, 20, 31, 0.72);
-      backdrop-filter: blur(14px);
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .brand__mark {
-      display: grid;
-      place-items: center;
-      padding: 0.65em;
-      border-radius: 10px;
-      background: linear-gradient(135deg, #c4b5fd, #7c3aed);
-      color: #0e0920;
-      box-shadow: 0 6px 18px rgba(124, 58, 237, 0.35);
-    }
-    .brand__mark::before {
-      content: "";
-      inline-size: 0.7em;
-      block-size: 0.7em;
-      border: 2px solid currentColor;
-      border-radius: 3px;
-      transform: rotate(45deg);
-      box-shadow: 3px 3px 0 -1px currentColor;
-    }
-    .brand__name {
-      font-size: clamp(16px, 1.6vw, 19px);
-      letter-spacing: -0.03em;
-    }
-    .nav-actions {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 4px 11px;
-      border-radius: 99px;
-      background: rgba(16, 185, 129, 0.14);
-      color: #34d399;
-      font-size: clamp(11.5px, 1vw, 12.5px);
-      font-weight: 600;
-    }
-    .badge__dot {
-      inline-size: 0.5em;
-      block-size: 0.5em;
-      border-radius: 50%;
-      background: #34d399;
-      box-shadow: 0 0 8px #34d399;
-    }
-    .hero {
-      padding: clamp(22px, 3vw, 34px);
-      border-radius: 18px;
-      border: 1px solid rgba(167, 151, 255, 0.28);
-      background:
-        radial-gradient(circle at 0% 0%, rgba(167, 151, 255, 0.14), transparent 55%),
-        radial-gradient(circle at 100% 100%, rgba(52, 211, 153, 0.08), transparent 55%),
-        rgba(20, 26, 40, 0.78);
-      backdrop-filter: blur(16px);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 18px 42px rgba(0, 0, 0, 0.36);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 18px;
-    }
-    .hero__content {
-      display: grid;
-      gap: 8px;
-      max-inline-size: 38rem;
-    }
-    .hero__eyebrow {
-      color: #c4b5fd;
-      font-size: clamp(11px, 1vw, 12px);
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-    .hero__title {
-      margin: 0;
-      font-size: clamp(24px, 3vw, 34px);
-      line-height: 1.15;
-      letter-spacing: -0.035em;
-    }
-    .hero__desc {
-      margin: 0;
-      color: #94a3b8;
-      font-size: clamp(13px, 1.15vw, 14.5px);
-    }
-    .hero__actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 9px 15px;
-      border-radius: 9px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(13, 18, 29, 0.9);
-      color: #f8fafc;
-      font-weight: 600;
-      text-decoration: none;
-      font-size: clamp(12.5px, 1.05vw, 13.5px);
-      transition: border-color 0.15s ease, transform 0.15s ease;
-    }
-    .btn:hover {
-      border-color: rgba(167, 151, 255, 0.55);
-      transform: translateY(-1px);
-    }
-    .btn--primary {
-      border-color: rgba(196, 181, 253, 0.35);
-      background: linear-gradient(180deg, #b6a6ff, #8b74f9);
-      color: #120b28;
-      box-shadow: 0 4px 16px rgba(139, 116, 249, 0.28);
-    }
-    .btn--compact {
-      padding: 5px 10px;
-      font-size: clamp(11.5px, 1vw, 12.5px);
-      border-radius: 7px;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-      gap: 12px;
-    }
-    .card {
-      padding: 16px 18px;
-      border-radius: 15px;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(20, 26, 40, 0.78);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-      display: grid;
-      gap: 4px;
-    }
-    .card__label {
-      color: #94a3b8;
-      font-size: clamp(11px, 1vw, 12px);
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .card__value {
-      font-size: clamp(16px, 1.5vw, 19px);
-      font-weight: 700;
-      word-break: break-word;
-    }
-    .card__sub {
-      color: #94a3b8;
-      font-size: clamp(11.5px, 1vw, 12.5px);
-    }
-    .card__value--ok {
-      color: #34d399;
-    }
-    .card__value--warn {
-      color: #fbbf24;
-    }
-    .panel {
-      padding: 18px 20px;
-      border-radius: 16px;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(15, 20, 31, 0.76);
-      display: grid;
-      gap: 14px;
-    }
-    .panel__head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
-    .panel__title {
-      margin: 0;
-      font-size: clamp(15px, 1.4vw, 17px);
-    }
-    .panel__count {
-      padding: 2px 9px;
-      border-radius: 99px;
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      color: #cbd5e1;
-      font-size: clamp(11px, 1vw, 12px);
-      font-weight: 600;
-    }
-    .projects-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr));
-      gap: 12px;
-    }
-    .project-card {
-      padding: 14px 16px;
-      border-radius: 13px;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(20, 26, 40, 0.85);
-      display: grid;
-      gap: 10px;
-      transition: border-color 0.15s ease, transform 0.15s ease;
-    }
-    .project-card:hover {
-      border-color: rgba(167, 151, 255, 0.4);
-      transform: translateY(-1px);
-    }
-    .project-card__top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .project-card__name {
-      font-size: clamp(14.5px, 1.3vw, 16px);
-      font-weight: 650;
-    }
-    .project-card__type {
-      padding: 2px 8px;
-      border-radius: 6px;
-      background: rgba(167, 151, 255, 0.14);
-      color: #c4b5fd;
-      font-size: clamp(10.5px, 0.95vw, 11.5px);
-      font-weight: 650;
-    }
-    .project-card__links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .ext-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    .ext-pill {
-      padding: 4px 10px;
-      border-radius: 8px;
-      font-size: clamp(11.5px, 1vw, 12.5px);
-      font-weight: 600;
-      border: 1px solid rgba(16, 185, 129, 0.25);
-      background: rgba(16, 185, 129, 0.1);
-      color: #34d399;
-    }
-    .ext-pill--off {
-      border-color: rgba(245, 158, 11, 0.25);
-      background: rgba(245, 158, 11, 0.1);
-      color: #fbbf24;
-    }
-    .empty-note {
-      margin: 0;
-      color: #94a3b8;
-      font-size: clamp(12.5px, 1.05vw, 13.5px);
-    }
-    .code {
-      padding: 1px 6px;
-      border-radius: 5px;
-      background: rgba(255, 255, 255, 0.06);
-      font: 500 clamp(11.5px, 1vw, 12.5px)/1.4 "Cascadia Mono", Consolas, monospace;
-    }
-  </style>
+<html class="localhost" lang="vi">
+<head class="localhost__head">
+    <meta class="localhost__meta" charset="utf-8">
+    <meta class="localhost__meta" name="viewport" content="width=device-width, initial-scale=1">
+    <meta class="localhost__meta" name="description" content="Thông tin máy chủ cục bộ và danh sách dự án trên máy.">
+    <title class="localhost__title"><?= escapeLocalhost($environment) ?> · Không gian phát triển</title>
+    <style class="localhost__styles">
+        .localhost {
+            color-scheme: light;
+            background: #f8f8f5;
+            color: #20212a;
+            font: 400 clamp(14px, 1.3vw, 16px)/1.55 "Segoe UI", system-ui, sans-serif;
+            --surface: #fff;
+            --border: #e3e3ec;
+            --muted: #595b69;
+            --accent: #4f39c9;
+            --radius: 1.35rem;
+        }
+
+        .localhost__body {
+            margin: 0;
+        }
+
+        .localhost__shell {
+            box-sizing: border-box;
+            max-inline-size: 77rem;
+            margin-inline: auto;
+            padding-inline: clamp(1rem, 5vw, 4rem);
+        }
+
+        .masthead {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: .75rem 1.5rem;
+            padding-block: clamp(1rem, 3vw, 1.9rem);
+            border-block-end: 1px solid var(--border);
+        }
+
+        .masthead__brand {
+            display: inline-flex;
+            gap: .65rem;
+            align-items: center;
+            color: inherit;
+            font-weight: 750;
+            letter-spacing: -.02em;
+            text-decoration: none;
+        }
+
+        .masthead__mark {
+            display: grid;
+            place-items: center;
+            padding: .4rem .55rem;
+            background: #221c39;
+            color: #eeeaff;
+            border-radius: .58rem;
+            font: 700 clamp(12px, 1.2vw, 14px)/1.5 Consolas, monospace;
+        }
+
+        .masthead__status {
+            display: inline-flex;
+            align-items: center;
+            gap: .48rem;
+            color: #235742;
+            background: #e7f3eb;
+            border-radius: 2rem;
+            padding: .3rem .75rem;
+            font-size: clamp(12px, 1vw, 13px);
+            font-weight: 650;
+        }
+
+        .masthead__status::before {
+            content: "";
+            display: inline-block;
+            border: .22rem solid #278658;
+            border-radius: 50%;
+        }
+
+        .welcome {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: clamp(1.35rem, 4.5vw, 4.5rem);
+            padding-block: clamp(2rem, 6vw, 5.25rem) clamp(2rem, 5vw, 4.5rem);
+        }
+
+        .welcome__content {
+            flex: 1.4 1 22rem;
+            min-inline-size: 0;
+        }
+
+        .welcome__label {
+            display: inline-block;
+            margin: 0 0 .9rem;
+            color: var(--accent);
+            font: 650 clamp(11px, 1vw, 13px)/1.4 Consolas, monospace;
+            letter-spacing: .06em;
+        }
+
+        .welcome__title {
+            max-inline-size: 13ch;
+            margin: 0;
+            font-size: clamp(36px, 5.5vw, 76px);
+            font-weight: 740;
+            line-height: 1.03;
+            letter-spacing: -.065em;
+            text-wrap: balance;
+        }
+
+        .welcome__desc {
+            max-inline-size: 40ch;
+            margin: 1rem 0 1.45rem;
+            color: var(--muted);
+            font-size: clamp(15px, 1.55vw, 19px);
+        }
+
+        .welcome__action {
+            display: inline-flex;
+            align-items: center;
+            gap: .7rem;
+            padding: .7rem 1rem;
+            background: var(--accent);
+            border-radius: .65rem;
+            color: #fff;
+            font-weight: 660;
+            text-decoration: none;
+        }
+
+        .welcome__actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .55rem;
+        }
+
+        .welcome__action:hover {
+            background: #3826a4;
+        }
+
+        .welcome__action--secondary {
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--accent);
+        }
+
+        .welcome__action--secondary:hover {
+            background: #efebff;
+        }
+
+        .runtime {
+            flex: 1 1 18rem;
+            min-inline-size: 0;
+            padding: clamp(1.1rem, 3vw, 2rem);
+            border: 1px solid #342851;
+            border-radius: var(--radius);
+            background: radial-gradient(ellipse at 100% 0%, #493277 0%, #292044 42%, #201b34 76%);
+            color: #fff;
+            box-shadow: 0 1.1rem 2.5rem #261c3a18;
+        }
+
+        .runtime__header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: .35rem .75rem;
+            padding-block-end: .75rem;
+            border-block-end: 1px solid #ffffff30;
+        }
+
+        .runtime__title {
+            margin: 0;
+            font-size: clamp(14px, 1.25vw, 16px);
+            font-weight: 680;
+        }
+
+        .runtime__label {
+            color: #dfd3ff;
+            font: 500 clamp(11px, 1vw, 13px)/1.5 Consolas, monospace;
+        }
+
+        .runtime__version {
+            margin: .75rem 0 1rem;
+            font-size: clamp(32px, 4.6vw, 56px);
+            line-height: 1.1;
+            font-weight: 700;
+            letter-spacing: -.055em;
+        }
+
+        .runtime__facts {
+            display: grid;
+            gap: .6rem;
+            margin: 0;
+        }
+
+        .runtime__row {
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: .15rem 1rem;
+        }
+
+        .runtime__key {
+            color: #e2d9f7;
+            font-size: clamp(12px, 1.1vw, 14px);
+        }
+
+        .runtime__value {
+            min-inline-size: 0;
+            margin: 0;
+            overflow-wrap: anywhere;
+            font: 500 clamp(12px, 1.1vw, 14px)/1.55 Consolas, monospace;
+        }
+
+        .projects {
+            scroll-margin-block-start: 1rem;
+        }
+
+        .projects__header {
+            display: flex;
+            align-items: end;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: .75rem 1.5rem;
+            padding-block-end: 1rem;
+        }
+
+        .projects__title {
+            margin: 0;
+            font-size: clamp(24px, 3vw, 36px);
+            letter-spacing: -.045em;
+            line-height: 1.1;
+        }
+
+        .projects__count {
+            margin: .35rem 0 0;
+            color: var(--muted);
+            font-size: clamp(13px, 1.2vw, 15px);
+        }
+
+        .projects__search {
+            flex: 0 1 21rem;
+            min-inline-size: 0;
+        }
+
+        .projects__search-label {
+            display: block;
+            margin-block-end: .3rem;
+            color: var(--muted);
+            font-size: clamp(12px, 1.1vw, 14px);
+        }
+
+        .projects__input {
+            box-sizing: border-box;
+            inline-size: 100%;
+            padding: .68rem .8rem;
+            border: 1px solid #cac9d7;
+            border-radius: .65rem;
+            background: var(--surface);
+            color: #20212a;
+            font: inherit;
+        }
+
+        .projects__grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+            gap: .75rem;
+            padding: 0;
+            margin: 0;
+            list-style: none;
+        }
+
+        .projects__empty {
+            margin: 0;
+            padding: clamp(1rem, 3vw, 1.6rem);
+            border: 1px dashed #cbc8dd;
+            border-radius: var(--radius);
+            background: #f1f0f9;
+            color: var(--muted);
+        }
+
+        .projects__more {
+            margin-block-start: .85rem;
+            padding: .6rem .9rem;
+            border: 1px solid var(--border);
+            border-radius: .65rem;
+            background: var(--surface);
+            color: var(--accent);
+            font: inherit;
+            font-weight: 660;
+            cursor: pointer;
+        }
+
+        .projects__more:hover {
+            background: #efebff;
+        }
+
+        .project {
+            min-inline-size: 0;
+        }
+
+        .project__link {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            align-items: start;
+            gap: .3rem .8rem;
+            box-sizing: border-box;
+            min-block-size: 100%;
+            padding: 1rem;
+            border: 1px solid var(--border);
+            border-radius: .88rem;
+            background: var(--surface);
+            color: inherit;
+            text-decoration: none;
+        }
+
+        .project__link:hover {
+            border-color: #a69bdc;
+            background: #fbfaff;
+        }
+
+        .project__name {
+            align-self: center;
+            overflow-wrap: anywhere;
+            font-weight: 680;
+        }
+
+        .project__type {
+            padding: .16rem .46rem;
+            border-radius: .38rem;
+            background: #efebff;
+            color: #49369e;
+            font-size: clamp(11px, 1vw, 12px);
+            font-weight: 660;
+        }
+
+        .project__path {
+            overflow-wrap: anywhere;
+            color: var(--muted);
+            font-size: clamp(12px, 1.1vw, 13px);
+        }
+
+        .project__arrow {
+            justify-self: end;
+            color: var(--accent);
+        }
+
+        .diagnostics {
+            margin-block: 1.5rem 0;
+            padding-block: .8rem;
+            border-block: 1px solid var(--border);
+        }
+
+        .diagnostics__summary {
+            color: #373249;
+            cursor: pointer;
+            font-weight: 650;
+        }
+
+        .diagnostics__extensions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .45rem;
+            padding: 0;
+            margin: .8rem 0 .25rem;
+            list-style: none;
+        }
+
+        .diagnostics__extension {
+            padding: .28rem .55rem;
+            border-radius: .45rem;
+            background: #e7f3eb;
+            color: #235742;
+            font: 500 clamp(11px, 1.05vw, 13px)/1.5 Consolas, monospace;
+        }
+
+        .diagnostics__extension--off {
+            background: #eeedf2;
+            color: #575567;
+        }
+
+        .localhost__footer {
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: .35rem 1rem;
+            padding-block: 1rem 1.5rem;
+            color: var(--muted);
+            font-size: clamp(12px, 1.05vw, 13px);
+        }
+
+        .localhost__footer-path {
+            overflow-wrap: anywhere;
+        }
+
+        :is(.masthead__brand, .welcome__action, .projects__input, .projects__more, .project__link, .diagnostics__summary):focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 3px;
+        }
+    </style>
 </head>
-<body class="page">
-  <main class="shell">
-    <header class="navbar">
-      <div class="brand">
-        <span class="brand__mark" aria-hidden="true"></span>
-        <strong class="brand__name">SnekBox</strong>
-      </div>
-      <div class="nav-actions">
-        <span class="badge"><span class="badge__dot" aria-hidden="true"></span>Localhost Online</span>
-      </div>
-    </header>
+<body class="localhost__body">
+    <div class="localhost__shell">
+        <header class="masthead">
+            <a class="masthead__brand" href="/">
+                <span class="masthead__mark" aria-hidden="true">&gt;_</span>
+                <span class="masthead__name"><?= escapeLocalhost($environment) ?></span>
+            </a>
+            <span class="masthead__status">Máy chủ đang chạy</span>
+        </header>
 
-    <section class="hero">
-      <div class="hero__content">
-        <span class="hero__eyebrow">Local Development Environment</span>
-        <h1 class="hero__title">Môi trường web cục bộ đã sẵn sàng</h1>
-        <p class="hero__desc">Máy chủ đang chạy trên <code class="code"><?php echo $serverSoft; ?></code>. Chọn nhanh công cụ quản trị hoặc mở dự án bên dưới.</p>
-      </div>
-      <div class="hero__actions">
-        <a class="btn btn--primary" href="/phpmyadmin/">Mở phpMyAdmin ↗</a>
-        <a class="btn" href="http://127.0.0.1:8025/" target="_blank" rel="noopener">Mở Mailpit ↗</a>
-      </div>
-    </section>
+        <main class="localhost__main">
+            <section class="welcome" aria-labelledby="welcome-title">
+                <div class="welcome__content">
+                    <p class="welcome__label">127.0.0.1 / LOCALHOST</p>
+                    <h1 class="welcome__title" id="welcome-title">Không gian phát triển của bạn.</h1>
+                    <p class="welcome__desc">Mở dự án trên máy và xem cấu hình PHP đang phục vụ trang này.</p>
+                    <div class="welcome__actions">
+                        <a class="welcome__action" href="#projects">Xem dự án <span class="welcome__arrow" aria-hidden="true">↓</span></a>
+                        <?php if ($environment === 'SnekBox' && is_file($workspace . '/bin/phpmyadmin/index.php')): ?>
+                            <a class="welcome__action welcome__action--secondary" href="/phpmyadmin/">phpMyAdmin <span class="welcome__arrow" aria-hidden="true">↗</span></a>
+                        <?php endif; ?>
+                    </div>
+                </div>
 
-    <div class="grid">
-      <article class="card">
-        <span class="card__label">PHP Runtime</span>
-        <strong class="card__value"><?php echo $phpVer; ?></strong>
-        <span class="card__sub">SAPI: <?php echo $phpSapi; ?> · RAM <?php echo $memLimit; ?></span>
-      </article>
-      <article class="card">
-        <span class="card__label">Database (:{{mysqlPort}})</span>
-        <strong class="card__value <?php echo $dbOk ? 'card__value--ok' : 'card__value--warn'; ?>"><?php echo $dbOk ? 'Đã kết nối' : 'Chưa khởi động'; ?></strong>
-        <span class="card__sub"><?php echo htmlspecialchars($dbVersion, ENT_QUOTES, 'UTF-8'); ?></span>
-      </article>
-      <article class="card">
-        <span class="card__label">Document Root</span>
-        <strong class="card__value"><?php echo $docRoot; ?></strong>
-        <span class="card__sub">Domain mặc định: .<?php echo htmlspecialchars($tld, ENT_QUOTES, 'UTF-8'); ?></span>
-      </article>
+                <aside class="runtime" aria-labelledby="runtime-title">
+                    <div class="runtime__header">
+                        <h2 class="runtime__title" id="runtime-title">Môi trường hiện tại</h2>
+                        <span class="runtime__label"><?= escapeLocalhost($environment) ?></span>
+                    </div>
+                    <p class="runtime__version">PHP <?= escapeLocalhost(PHP_VERSION) ?></p>
+                    <dl class="runtime__facts">
+                        <div class="runtime__row">
+                            <dt class="runtime__key">Máy chủ web</dt>
+                            <dd class="runtime__value"><?= escapeLocalhost($server) ?></dd>
+                        </div>
+                        <div class="runtime__row">
+                            <dt class="runtime__key">PHP SAPI</dt>
+                            <dd class="runtime__value"><?= escapeLocalhost(PHP_SAPI) ?></dd>
+                        </div>
+                        <div class="runtime__row">
+                            <dt class="runtime__key">Giới hạn bộ nhớ</dt>
+                            <dd class="runtime__value"><?= escapeLocalhost(ini_get('memory_limit')) ?></dd>
+                        </div>
+                    </dl>
+                </aside>
+            </section>
+
+            <section class="projects" id="projects" aria-labelledby="projects-title">
+                <div class="projects__header">
+                    <div class="projects__heading">
+                        <h2 class="projects__title" id="projects-title">Dự án cục bộ</h2>
+                        <p class="projects__count" id="project-count" aria-live="polite"><?= count($projects) ?> dự án</p>
+                    </div>
+                    <?php if ($projects): ?>
+                        <div class="projects__search" id="project-search" hidden>
+                            <label class="projects__search-label" for="project-filter">Tìm theo tên, nhóm hoặc loại</label>
+                            <input class="projects__input" type="search" id="project-filter" placeholder="Ví dụ: Laravel" autocomplete="off">
+                        </div>
+                    <?php endif; ?>
+                </div>
+
+                <?php if ($projects): ?>
+                    <ul class="projects__grid" id="project-list">
+                        <?php foreach ($projects as $project): ?>
+                            <li class="project">
+                                <a class="project__link" href="<?= escapeLocalhost($project['url']) ?>">
+                                    <span class="project__name"><?= escapeLocalhost($project['name']) ?></span>
+                                    <span class="project__type"><?= escapeLocalhost($project['type']) ?></span>
+                                    <span class="project__path"><?= escapeLocalhost($project['group'] ?: 'Thư mục gốc') ?></span>
+                                    <span class="project__arrow" aria-hidden="true">↗</span>
+                                </a>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
+                    <p class="projects__empty" id="project-empty" hidden>Không tìm thấy dự án phù hợp.</p>
+                    <button class="projects__more" id="project-more" type="button" aria-controls="project-list" hidden>Xem thêm dự án</button>
+                <?php else: ?>
+                    <p class="projects__empty">Chưa có dự án web trong thư mục này. Khi có tệp index ở gốc dự án hoặc trong thư mục <code class="projects__code">public</code> của dự án PHP, đường dẫn sẽ xuất hiện ở đây.</p>
+                <?php endif; ?>
+            </section>
+
+            <details class="diagnostics">
+                <summary class="diagnostics__summary">Xem tiện ích mở rộng PHP</summary>
+                <ul class="diagnostics__extensions">
+                    <?php foreach ($extensions as $extension): ?>
+                        <?php $loaded = extension_loaded($extension); ?>
+                        <li class="diagnostics__extension<?= $loaded ? '' : ' diagnostics__extension--off' ?>">
+                            <?= escapeLocalhost($extension) ?> · <?= $loaded ? 'Đã bật' : 'Chưa bật' ?>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            </details>
+        </main>
+
+        <footer class="localhost__footer">
+            <span class="localhost__footer-label">Thư mục web đang phục vụ</span>
+            <code class="localhost__footer-path"><?= escapeLocalhost($root) ?></code>
+        </footer>
     </div>
+    <?php if ($projects): ?>
+        <script class="projects__script">
+            const search = document.querySelector('#project-search');
+            const input = document.querySelector('#project-filter');
+            const count = document.querySelector('#project-count');
+            const empty = document.querySelector('#project-empty');
+            const more = document.querySelector('#project-more');
+            const rows = [...document.querySelectorAll('.project')];
+            const normalize = value => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/đ/g, 'd');
+            const pageSize = 12;
+            let visibleLimit = pageSize;
 
-    <section class="panel">
-      <div class="panel__head">
-        <h2 class="panel__title">Dự án trong www</h2>
-        <span class="panel__count"><?php echo count($projects); ?> dự án</span>
-      </div>
-      <?php if ($projects): ?>
-      <div class="projects-grid">
-        <?php foreach ($projects as $p): $safe = htmlspecialchars($p['name'], ENT_QUOTES, 'UTF-8'); $urlSafe = rawurlencode($p['name']); ?>
-        <article class="project-card">
-          <div class="project-card__top">
-            <strong class="project-card__name"><?php echo $safe; ?></strong>
-            <span class="project-card__type"><?php echo htmlspecialchars($p['type'], ENT_QUOTES, 'UTF-8'); ?></span>
-          </div>
-          <div class="project-card__links">
-            <a class="btn btn--primary btn--compact" href="http://<?php echo $safe . '.' . htmlspecialchars($tld, ENT_QUOTES, 'UTF-8'); ?>" target="_blank" rel="noopener"><?php echo $safe . '.' . htmlspecialchars($tld, ENT_QUOTES, 'UTF-8'); ?> ↗</a>
-            <a class="btn btn--compact" href="/<?php echo $urlSafe; ?>/">/<?php echo $safe; ?>/</a>
-          </div>
-        </article>
-        <?php endforeach; ?>
-      </div>
-      <?php else: ?>
-      <p class="empty-note">Chưa có dự án nào trong <code class="code">www</code>. Bấm <strong class="card__label">+ Tạo site</strong> trong ứng dụng SnekBox để tạo mới từ mẫu hoặc file <code class="code">.zip</code>.</p>
-      <?php endif; ?>
-    </section>
+            function renderProjects() {
+                const term = normalize(input.value.trim());
+                let matches = 0;
+                rows.forEach(row => {
+                    const match = normalize(row.textContent.replace(/\s+/g, ' ')).includes(term);
+                    if (match) matches += 1;
+                    row.hidden = !match || matches > visibleLimit;
+                });
+                count.textContent = matches + ' dự án';
+                empty.hidden = matches > 0;
+                more.hidden = matches <= visibleLimit;
+            }
 
-    <section class="panel">
-      <div class="panel__head">
-        <h2 class="panel__title">PHP Extensions</h2>
-      </div>
-      <div class="ext-list">
-        <?php foreach ($checkExts as $ext): $loaded = extension_loaded($ext); ?>
-        <span class="ext-pill <?php echo $loaded ? '' : 'ext-pill--off'; ?>"><?php echo $loaded ? '✓ ' : '✕ '; ?><?php echo htmlspecialchars($ext, ENT_QUOTES, 'UTF-8'); ?></span>
-        <?php endforeach; ?>
-      </div>
-    </section>
-  </main>
+            search.hidden = false;
+            renderProjects();
+            input.addEventListener('input', () => {
+                visibleLimit = pageSize;
+                renderProjects();
+            });
+            more.addEventListener('click', () => {
+                const previousCards = new Set(rows.filter(row => !row.hidden));
+                visibleLimit += pageSize;
+                renderProjects();
+                rows.find(row => !row.hidden && !previousCards.has(row))?.querySelector('.project__link')?.focus();
+            });
+        </script>
+    <?php endif; ?>
 </body>
 </html>

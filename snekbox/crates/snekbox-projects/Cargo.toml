@@ -20,5 +20,4 @@ rand.workspace = true
 uuid.workspace = true
 unicode-normalization.workspace = true
 
-[dev-dependencies]
 tempfile.workspace = true

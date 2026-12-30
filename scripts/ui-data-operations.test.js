@@ -11,9 +11,11 @@ function createView(module, api) {
     if (!elements.has(id)) {
       elements.set(id, {
         value: '', textContent: '', dataset: {}, checked: false, hidden: false,
+        selectedOptions: [],
         classList: { toggle() {}, add() {}, remove() {} },
         addEventListener(name, callback) { this[name] = callback; },
-        append() {}, replaceChildren() {}, setAttribute() {}, focus() {},
+        querySelector: selector => element(id + selector),
+        append() {}, replaceChildren() {}, setAttribute() {}, focus() {}, reset() {},
         showModal() { this.open = true; }, close() { this.open = false; }
       });
     }
@@ -25,6 +27,7 @@ function createView(module, api) {
     state: { databases: [], current: { sites: [] } },
     modules: {},
     invokeData: action => action(),
+    mutate: action => action(),
     makeEl: (tag, className, textContent) => ({ ...element(tag), className, textContent }),
     modal: { confirmAction: config => confirmations.push(config) },
     toast: (...args) => notifications.push(args),
@@ -44,9 +47,9 @@ function createView(module, api) {
     return mode;
   };
   for (const mode of ['changed', 'full', 'assets', 'upload', 'database']) addMode(mode);
-  vm.runInNewContext(source, { window: { api, SnekBox }, document });
+  vm.runInNewContext(source, { window: { api, SnekBox }, document, URL });
   SnekBox.modules[module].init();
-  return { element, confirmations, notifications };
+  return { element, confirmations, notifications, SnekBox };
 }
 
 test('Deploy passes the same file options from preview and run, with SQL export separated', async () => {
@@ -147,4 +150,64 @@ test('Multilang only enables writes after a live scan and retries config indepen
   assert.equal(writes, 1);
   assert.equal(configWrites, 2);
   assert.equal(element('#ml-retry-config').hidden, true);
+});
+
+test('Scaffold retries failed setup and Composer without creating the project or database again', async () => {
+  let creates = 0;
+  let siteAttempts = 0;
+  let composerAttempts = 0;
+  const folder = 'C:/workspace/www/shop_moi';
+  const sitePatch = { name: 'shop-moi', enabled: true, path: folder };
+  const { element, SnekBox } = createView('scaffold', {
+    scaffoldInfo: () => ({
+      www: 'C:/workspace/www', sourceRoot: 'C:/workspace/sources', parents: [],
+      apachePort: 8080, tld: 'test', sources: { folders: [] }
+    }),
+    presetsList: async () => ({ ok: true, data: [] }),
+    scaffoldPreview: args => {
+      assert.equal(args.projectName, 'Shop Mới');
+      return folder;
+    },
+    scaffoldCreate: args => {
+      creates++;
+      assert.equal(args.expectedDestination, folder);
+      assert.equal(args.sourceType, 'blank');
+      assert.equal(args.dbName, 'shop_moi');
+      return { result: { siteName: 'shop-moi', destDir: folder, dbMode: 'empty', dbName: args.dbName }, sitePatch, siteError: 'Không ghi được vhost' };
+    },
+    setSite: args => {
+      siteAttempts++;
+      assert.equal(args.path, folder);
+      return { ok: true };
+    },
+    projectComposer: () => {
+      composerAttempts++;
+      return composerAttempts === 1 ? { ok: false, error: 'Chưa cài Composer' } : { ok: true };
+    },
+    state: async () => ({ ok: true, data: {} })
+  });
+  SnekBox.state.current.settings = { phpRuntime: 'php84' };
+  SnekBox.state.current.services = [{ id: 'php84', kind: 'php', installed: true, name: 'PHP 8.4' }];
+  element('#scaffold-access-mode').value = 'vhost';
+  element('#scaffold-db-mode').value = 'empty';
+  await SnekBox.modules.scaffold.open();
+  element('#scaffold-project-name').value = 'Shop Mới';
+  element('#scaffold-project-name').input();
+  element('#scaffold-run-composer').checked = true;
+  for (let i = 0; i < 3; i++) {
+    await element('#scaffold-next-btn').click();
+  }
+  await element('#scaffold-form').submit({ preventDefault() {} });
+  assert.equal(creates, 1);
+  assert.equal(composerAttempts, 0);
+  assert.equal(element('#scaffold-retry-btn').hidden, false);
+  await element('#scaffold-retry-btn').click();
+  assert.equal(siteAttempts, 1);
+  assert.equal(composerAttempts, 1);
+  assert.equal(element('#scaffold-retry-btn').hidden, false);
+  await element('#scaffold-retry-btn').click();
+  assert.equal(creates, 1);
+  assert.equal(siteAttempts, 1);
+  assert.equal(composerAttempts, 2);
+  assert.equal(element('#scaffold-retry-btn').hidden, true);
 });

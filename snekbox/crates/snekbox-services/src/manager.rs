@@ -223,6 +223,86 @@ fn read_recent_service_error(
     }
 }
 
+fn is_dir_empty_or_missing(path: &Path) -> Result<bool> {
+    match fs::read_dir(path) {
+        Ok(mut entries) => Ok(entries.next().transpose()?.is_none()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_db_initialization_marker(paths: &WorkspacePaths, id: &str, settings: &Settings) -> Result<()> {
+    let marker = paths.db_instance_meta(id, "default");
+    if paths.layout == snekbox_storage::LayoutMode::V2 {
+        snekbox_storage::write_json_atomic(&marker, &json!({
+            "engine": id,
+            "instance": "default",
+            "initializedAt": Utc::now().to_rfc3339(),
+            "port": settings.mysql_port
+        }), false)
+    } else {
+        snekbox_storage::write_text_atomic(&marker, "", false)
+    }
+}
+
+fn reconcile_db_datadir(
+    paths: &WorkspacePaths,
+    id: &str,
+    settings: &Settings,
+) -> Result<Option<String>> {
+    if !matches!(id, "mysql" | "mariadb") {
+        return Ok(None);
+    }
+    let marker = paths.db_instance_meta(id, "default");
+    let data_dir = paths.db_data_dir(id, "default");
+    let empty = is_dir_empty_or_missing(&data_dir)?;
+    if paths.layout == snekbox_storage::LayoutMode::V2 {
+        let legacy_dir = paths.data.join(id).join("data");
+        if legacy_dir != data_dir
+            && empty
+            && legacy_dir.join("ibdata1").is_file()
+            && legacy_dir.join("mysql").is_dir()
+        {
+            if data_dir.exists() {
+                fs::remove_dir(&data_dir)?;
+            }
+            if let Some(parent) = data_dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(&legacy_dir, &data_dir)?;
+            if !marker.try_exists()? {
+                write_db_initialization_marker(paths, id, settings)?;
+            }
+            return Ok(Some(format!(
+                "Đã chuyển dữ liệu {} từ {} sang {}.",
+                id,
+                legacy_dir.display(),
+                data_dir.display()
+            )));
+        }
+    }
+    let has_marker = marker.try_exists()?;
+    if has_marker && empty {
+        fs::remove_file(&marker)?;
+        return Ok(Some(format!(
+            "Phát hiện marker {} cũ trong khi thư mục dữ liệu trống; sẽ tự khởi tạo lại.",
+            id
+        )));
+    }
+    if has_marker && !empty && !data_dir.join("ibdata1").is_file() {
+        return Err(SnekBoxError::Conflict(format!(
+            "Thư mục dữ liệu {} ({}) thiếu tệp ibdata1. Kiểm tra dữ liệu hoặc khôi phục từ bản sao lưu.",
+            id,
+            data_dir.display()
+        )));
+    }
+    if !has_marker && data_dir.join("ibdata1").is_file() && data_dir.join("mysql").is_dir() {
+        write_db_initialization_marker(paths, id, settings)?;
+        return Ok(Some(format!("Đã khôi phục marker cho dữ liệu {} tại {}.", id, data_dir.display())));
+    }
+    Ok(None)
+}
+
 pub fn prepare_templates(
     templates: &[TemplateEntry],
     vars: &Value,
@@ -484,6 +564,11 @@ impl ServiceManager {
             prepare_templates(&service.templates, &ctx, &self.paths.root, source_root)?;
 
             if let Some(ref init_spec) = service.init {
+                if let Some(note) = reconcile_db_datadir(&self.paths, id, settings)? {
+                    if let Ok(logger) = self.ensure_logger(id) {
+                        logger.write(&note);
+                    }
+                }
                 let marker = self.paths.db_instance_meta(id, "default");
                 if !marker.exists() {
                     let data_dir = self.paths.db_data_dir(id, "default");
@@ -516,20 +601,7 @@ impl ServiceManager {
                     if !out.is_empty() {
                         logger.write(&out);
                     }
-                    if let Some(p) = marker.parent() {
-                        fs::create_dir_all(p)?;
-                    }
-                    if self.paths.layout == snekbox_storage::LayoutMode::V2 {
-                        let meta = json!({
-                            "engine": id,
-                            "instance": "default",
-                            "initializedAt": Utc::now().to_rfc3339(),
-                            "port": settings.mysql_port
-                        });
-                        fs::write(&marker, serde_json::to_string_pretty(&meta).unwrap_or_default())?;
-                    } else {
-                        fs::write(&marker, "")?;
-                    }
+                    write_db_initialization_marker(&self.paths, id, settings)?;
                 }
             }
 
@@ -928,5 +1000,58 @@ mod tests {
         assert!(elapsed < Duration::from_secs(5), "took too long: {:?}", elapsed);
         let err = res.unwrap_err().to_string();
         assert!(err.contains("boom-config-error"), "unexpected error: {}", err);
+    }
+
+    #[test]
+    fn reconciles_legacy_v2_db_datadir_into_default_instance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), tmp.path().join("bundled")).unwrap();
+        let legacy_dir = ws.data.join("mysql/data");
+        fs::create_dir_all(legacy_dir.join("mysql")).unwrap();
+        fs::write(legacy_dir.join("ibdata1"), b"db-v213").unwrap();
+        let default_dir = ws.db_data_dir("mysql", "default");
+        fs::create_dir_all(&default_dir).unwrap();
+        let marker = ws.db_instance_meta("mysql", "default");
+        fs::write(&marker, "{}").unwrap();
+
+        let note = reconcile_db_datadir(&ws, "mysql", &Settings::default()).unwrap();
+        assert!(note.is_some());
+        assert_eq!(fs::read(default_dir.join("ibdata1")).unwrap(), b"db-v213");
+        assert!(!legacy_dir.exists());
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn clears_stale_marker_when_db_datadir_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), tmp.path().join("bundled")).unwrap();
+        let default_dir = ws.db_data_dir("mysql", "default");
+        fs::create_dir_all(&default_dir).unwrap();
+        let marker = ws.db_instance_meta("mysql", "default");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, "{}").unwrap();
+
+        let note = reconcile_db_datadir(&ws, "mysql", &Settings::default()).unwrap();
+        assert!(note.is_some());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn rejects_marked_non_empty_db_datadir_missing_ibdata1_without_deleting_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspacePaths::init_v2_workspace(tmp.path().join("ws"), tmp.path().join("bundled")).unwrap();
+        let default_dir = ws.db_data_dir("mysql", "default");
+        fs::create_dir_all(&default_dir).unwrap();
+        let partial = default_dir.join("partial.tmp");
+        fs::write(&partial, b"keep").unwrap();
+        let marker = ws.db_instance_meta("mysql", "default");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, "{}").unwrap();
+
+        let err = reconcile_db_datadir(&ws, "mysql", &Settings::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ibdata1"), "unexpected error: {}", err);
+        assert_eq!(fs::read(&partial).unwrap(), b"keep");
     }
 }

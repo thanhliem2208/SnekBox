@@ -1739,6 +1739,13 @@
   align-items: center;
 }
 
+.scaffold-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .scaffold-path-box {
   display: flex;
   flex-wrap: wrap;

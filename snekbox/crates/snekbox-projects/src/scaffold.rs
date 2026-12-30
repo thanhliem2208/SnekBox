@@ -1,6 +1,6 @@
 use chrono::{Datelike, Local};
 use snekbox_core::{normalize_site_name, SnekBoxError, Result};
-use snekbox_database::DatabaseClient;
+use snekbox_database::{client::prepare_single_database_sql, validate_db_name, validate_sql_file, DatabaseClient};
 use snekbox_git::clone_repo;
 use snekbox_services::installer::extract_zip_safe;
 use rand::RngCore;
@@ -64,6 +64,7 @@ pub fn normalize_parent_name(value: &str) -> String {
         || cleaned == ".."
         || cleaned.starts_with('.')
         || IGNORED_PARENTS.contains(&cleaned.as_str())
+        || is_reserved_directory_name(&cleaned)
     {
         String::new()
     } else {
@@ -71,20 +72,20 @@ pub fn normalize_parent_name(value: &str) -> String {
     }
 }
 
+fn is_reserved_directory_name(name: &str) -> bool {
+    matches!(name, "con" | "prn" | "aux" | "nul")
+        || matches!(name.as_bytes(), [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9'])
+}
+
 fn has_project_marker(dir: &Path) -> bool {
     PROJECT_MARKERS.iter().any(|m| dir.join(m).exists())
         || dir.join("public").join("index.php").exists()
 }
 
-pub fn list_parents(www: &Path) -> Value {
+pub fn list_parents(www: &Path) -> Result<Value> {
     let cur = current_month_folder();
-    if !www.exists() {
-        return json!({ "currentMonth": cur, "parents": [] });
-    }
-    let mut parents: Vec<String> = fs::read_dir(www)
-        .ok()
-        .into_iter()
-        .flatten()
+    let root = www.canonicalize()?;
+    let mut parents: Vec<String> = fs::read_dir(www)?
         .flatten()
         .filter_map(|e| {
             let ft = e.file_type().ok()?;
@@ -92,22 +93,65 @@ pub fn list_parents(www: &Path) -> Value {
                 return None;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || IGNORED_PARENTS.contains(&name.to_ascii_lowercase().as_str()) {
+            if name.starts_with('.') || IGNORED_PARENTS.contains(&name.to_ascii_lowercase().as_str())
+                || has_project_marker(&e.path()) || e.path().canonicalize().ok()? != root.join(&name)
+            {
                 return None;
             }
             Some(name)
         })
         .collect();
-    parents.sort_by(|a, b| {
-        if a == &cur {
-            std::cmp::Ordering::Less
-        } else if b == &cur {
-            std::cmp::Ordering::Greater
-        } else {
-            a.cmp(b)
+    parents.sort_by(|a, b| (a != &cur).cmp(&(b != &cur)).then(a.cmp(b)));
+    Ok(json!({ "currentMonth": cur, "parents": parents }))
+}
+
+pub fn scaffold_destination(www: &Path, mode: &str, parent: &str, project: &str) -> Result<PathBuf> {
+    let root = www.canonicalize()?;
+    if !www.is_absolute() || !www.is_dir() {
+        return Err(SnekBoxError::Validation("Thư mục gốc không hợp lệ.".into()));
+    }
+    let folder = normalize_project_name(project);
+    if folder.is_empty() || is_reserved_directory_name(&folder)
+        || !snekbox_core::valid_site_name(&normalize_site_name(project))
+    {
+        return Err(SnekBoxError::Validation("Tên dự án không hợp lệ.".into()));
+    }
+    let base = match mode {
+        "root" => www.to_path_buf(),
+        "existing" => {
+            let parents = list_parents(www)?;
+            if !parents["parents"].as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some(parent))) {
+                return Err(SnekBoxError::Validation("Thư mục đã thay đổi. Hãy làm mới và chọn lại.".into()));
+            }
+            www.join(parent)
         }
-    });
-    json!({ "currentMonth": cur, "parents": parents })
+        "new" => {
+            let name = normalize_parent_name(parent);
+            if name.is_empty() {
+                return Err(SnekBoxError::Validation("Tên thư mục cha không hợp lệ.".into()));
+            }
+            let path = www.join(name);
+            match path.symlink_metadata() {
+                Ok(_) => return Err(SnekBoxError::Conflict("Thư mục cha đã tồn tại.".into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            path
+        }
+        _ => return Err(SnekBoxError::Validation("Chế độ thư mục không hợp lệ.".into())),
+    };
+    let dest = base.join(folder);
+    match dest.symlink_metadata() {
+        Ok(metadata) => {
+            let canonical = dest.canonicalize()?;
+            if !metadata.is_dir() || !canonical.starts_with(&root) || canonical != base.canonicalize()?.join(dest.file_name().unwrap()) {
+                return Err(SnekBoxError::Validation("Đường dẫn dự án đã tồn tại và không hợp lệ.".into()));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(dest)
 }
 
 pub fn list_sql_samples(sql_samples_dir: &Path) -> Vec<Value> {
@@ -145,8 +189,11 @@ pub fn list_sql_samples(sql_samples_dir: &Path) -> Vec<Value> {
 
 pub fn list_sources(www: &Path, toolv2_dir: &Path, sql_samples_dir: &Path) -> Value {
     let mut folders = Vec::new();
+    let canonical_root = www.canonicalize().ok();
     let push_folder = |folders: &mut Vec<Value>, id: String, label: String, full: PathBuf| {
-        if has_project_marker(&full) {
+        if canonical_root.as_ref().is_some_and(|root| {
+            full.canonicalize().is_ok_and(|path| path == root.join(&id))
+        }) && has_project_marker(&full) {
             folders.push(json!({
                 "id": id,
                 "label": label,
@@ -357,13 +404,10 @@ fn find_single_root(dir: &Path) -> PathBuf {
 
 pub fn copy_folder(src: &Path, dst: &Path, skip_cache: bool) -> Result<()> {
     fs::create_dir_all(dst)?;
-    let skip_names = ["caches", "compiled", "thumbs", "node_modules", "vendor"];
-    let empty_dirs = ["caches", "compiled"];
-    let junction_dirs = ["node_modules", "vendor"];
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let lower = name.to_ascii_lowercase();
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
         if lower == ".git" {
             continue;
         }
@@ -374,24 +418,17 @@ pub fn copy_folder(src: &Path, dst: &Path, skip_cache: bool) -> Result<()> {
         let from = entry.path();
         let to = dst.join(&name);
         if ft.is_dir() {
-            if skip_cache && skip_names.contains(&lower.as_str()) {
-                if empty_dirs.contains(&lower.as_str()) {
-                    let _ = fs::create_dir_all(&to);
-                } else if junction_dirs.contains(&lower.as_str()) {
-                    #[cfg(target_os = "windows")]
-                    {
-                        let _ = std::process::Command::new("cmd.exe")
-                            .args([
-                                "/C",
-                                "mklink",
-                                "/J",
-                                &to.display().to_string(),
-                                &from.display().to_string(),
-                            ])
-                            .output();
+            if skip_cache {
+                match lower.as_str() {
+                    "caches" | "compiled" => {
+                        fs::create_dir_all(&to)?;
+                        continue;
                     }
+                    "thumbs" => continue,
+                    #[cfg(target_os = "windows")]
+                    "node_modules" | "vendor" if std::os::windows::fs::symlink_dir(&from, &to).is_ok() => continue,
+                    _ => {}
                 }
-                continue;
             }
             copy_folder(&from, &to, skip_cache)?;
         } else if ft.is_file() {
@@ -403,6 +440,7 @@ pub fn copy_folder(src: &Path, dst: &Path, skip_cache: bool) -> Result<()> {
 
 pub fn scaffold_project<F>(
     www: &Path,
+    parent_mode: &str,
     parent: &str,
     project_name: &str,
     source_type: &str,
@@ -418,82 +456,94 @@ pub fn scaffold_project<F>(
     sql_file: &str,
     clone_from_db: &str,
     tmp_dir: &Path,
+    db_backup_dir: &Path,
     mut on_progress: F,
 ) -> Result<Value>
 where
     F: FnMut(Value),
 {
-    let folder = normalize_project_name(project_name);
     let site_name = normalize_site_name(project_name);
-    if folder.is_empty() || site_name.is_empty() {
-        return Err(SnekBoxError::Validation("Tên dự án không hợp lệ.".into()));
-    }
-    let parent_clean = normalize_parent_name(parent);
-    let base_dir = if parent_clean.is_empty() {
-        www.to_path_buf()
-    } else {
-        www.join(&parent_clean)
-    };
-    fs::create_dir_all(&base_dir)?;
-    let dest_dir = base_dir.join(&folder);
+    let dest_dir = scaffold_destination(www, parent_mode, parent, project_name)?;
+    let folder = dest_dir.file_name().unwrap().to_string_lossy();
+    let base_dir = dest_dir.parent().unwrap();
+    let parent_clean = base_dir.strip_prefix(www).unwrap().to_string_lossy();
     let replacing = dest_dir.try_exists()?;
     if replacing && !overwrite {
         return Err(SnekBoxError::Conflict("Thư mục dự án đã tồn tại.".into()));
     }
     let prepared = base_dir.join(format!(".scaffold-{}", uuid::Uuid::new_v4()));
-    if db_mode == "clone" && clone_from_db.trim().eq_ignore_ascii_case(db_name.trim()) {
-        return Err(SnekBoxError::Conflict("Database nguồn và đích phải khác nhau.".into()));
+    if source_type == "zip" && !Path::new(source_path).is_file() {
+        return Err(SnekBoxError::NotFound("Không tìm thấy tệp ZIP nguồn.".into()));
     }
-    if db_mode == "clone" && clone_from_db.trim().is_empty() {
-        return Err(SnekBoxError::Validation("Chưa chọn database nguồn.".into()));
+    let database = match db_mode {
+        "none" => None,
+        "empty" | "sample" | "clone" => {
+            validate_db_name(db_name)?;
+            Some(db_client.ok_or_else(|| {
+                SnekBoxError::Service("Máy chủ database chưa chạy để tạo database.".into())
+            })?)
+        }
+        _ => return Err(SnekBoxError::Validation("Chế độ database không hợp lệ.".into())),
+    };
+    if db_mode == "clone" {
+        validate_db_name(clone_from_db)?;
+        if clone_from_db.eq_ignore_ascii_case(db_name) {
+            return Err(SnekBoxError::Conflict("Database nguồn và đích phải khác nhau.".into()));
+        }
     }
-    if !source_path.is_empty() && !matches!(source_type, "zip" | "git") {
+    let sample = if db_mode == "sample" {
+        let sql = validate_sql_file(sql_file)?;
+        fs::create_dir_all(tmp_dir)?;
+        let prepared_sql = tempfile::NamedTempFile::new_in(tmp_dir)?;
+        prepare_single_database_sql(&sql, prepared_sql.path())?;
+        if prepared_sql.as_file().metadata()?.len() == 0 {
+            return Err(SnekBoxError::Validation("Tệp SQL không có nội dung để nhập.".into()));
+        }
+        Some(prepared_sql)
+    } else {
+        None
+    };
+    if source_type == "folder" {
         let source = Path::new(source_path).canonicalize()?;
-        if base_dir.canonicalize()?.starts_with(&source)
+        if !source.is_dir()
+            || (if parent_mode == "new" { www } else { base_dir }).canonicalize()?.starts_with(&source)
             || (replacing && source.starts_with(dest_dir.canonicalize()?))
         {
             return Err(SnekBoxError::Validation("Thư mục nguồn và đích phải tách biệt.".into()));
         }
     }
+    if parent_mode == "new" {
+        fs::create_dir(base_dir)?;
+    }
 
     let mut created_db = false;
+    let mut db_backup = None;
+    let mut db_write = None;
     let mut env_content = String::new();
+    let mut site_path = String::new();
 
     let run_res = (|| -> Result<Option<PathBuf>> {
         on_progress(json!({ "stage": "source", "label": "Đang chuẩn bị mã nguồn…", "percent": 20 }));
         match source_type {
             "zip" => {
-                if source_path.trim().is_empty() {
-                    return Err(SnekBoxError::Validation("Chưa chọn file ZIP nguồn.".into()));
-                }
-                let staging = tmp_dir.join(format!("zip-{}", Local::now().timestamp_millis()));
-                let _ = fs::create_dir_all(&staging);
-                let ex_res = (|| -> Result<()> {
-                    extract_zip_safe(Path::new(source_path), &staging)?;
-                    let root = find_single_root(&staging);
-                    copy_folder(&root, &prepared, false)?;
-                    Ok(())
-                })();
-                let _ = fs::remove_dir_all(&staging);
-                ex_res?;
+                fs::create_dir_all(tmp_dir)?;
+                let staging = tempfile::tempdir_in(tmp_dir)?;
+                extract_zip_safe(Path::new(source_path), staging.path())?;
+                copy_folder(&find_single_root(staging.path()), &prepared, false)?;
             }
             "git" => {
                 clone_repo(git_url, &prepared)?;
             }
+            "folder" => copy_folder(Path::new(source_path), &prepared, speed_mode != "full")?,
+            "blank" => {
+                fs::create_dir_all(&prepared)?;
+                fs::write(
+                    prepared.join("index.php"),
+                    format!("<?php\necho '<h1>{}</h1><p>PHP ' . PHP_VERSION . '</p>';\n", site_name),
+                )?;
+            }
             _ => {
-                if !source_path.trim().is_empty() {
-                    let src = Path::new(source_path);
-                    if !src.exists() {
-                        return Err(SnekBoxError::NotFound("Không tìm thấy thư mục nguồn.".into()));
-                    }
-                    copy_folder(src, &prepared, speed_mode != "full")?;
-                } else {
-                    fs::create_dir_all(&prepared)?;
-                    fs::write(
-                        prepared.join("index.php"),
-                        format!("<?php\necho '<h1>{}</h1><p>PHP ' . PHP_VERSION . '</p>';\n", site_name),
-                    )?;
-                }
+                return Err(SnekBoxError::Validation("Loại mã nguồn không hợp lệ.".into()));
             }
         }
 
@@ -505,6 +555,15 @@ where
             read_env_template(&prepared.to_string_lossy())?
         };
         let mut merged_env = normalize_env_vars(env_vars);
+        if let Some(path) = merged_env.get_mut("SITE_PATH") {
+            if path.as_str() != "/" && prepared.join("public/index.php").is_file()
+                && (prepared.join("artisan").is_file()
+                    || !["index.php", "index.html", "index.htm"].iter().any(|entry| prepared.join(entry).is_file()))
+            {
+                *path = format!("{}/public/", path.trim_end_matches('/'));
+            }
+            site_path = path.clone();
+        }
         merged_env.entry("RANDOMKEY".into()).or_insert_with(random_key);
         if !db_name.is_empty() {
             merged_env
@@ -514,25 +573,22 @@ where
         env_content = render_env(&tpl, &merged_env);
         snekbox_storage::write_text_atomic(&prepared.join(".env"), &env_content, false)?;
 
-        if db_mode != "none" && !db_name.trim().is_empty() {
+        if let Some(client) = database {
             on_progress(json!({ "stage": "database", "label": "Đang khởi tạo database…", "percent": 75 }));
-            let client = db_client.ok_or_else(|| {
-                SnekBoxError::Service("Máy chủ database chưa chạy để tạo database.".into())
-            })?;
             if db_mode == "clone" {
                 client.clone_database(clone_from_db, db_name, tmp_dir, |_, _, _| {})?;
                 created_db = true;
             } else {
-                let _write = client.begin_write(db_name)?;
+                db_write = Some(client.begin_write(db_name)?);
                 if overwrite_db && client.exists(db_name)? {
-                    client.safety_backup(db_name, &tmp_dir.join("database-backups"))?;
+                    db_backup = Some(client.safety_backup(db_name, db_backup_dir)?);
                     client.recreate(db_name)?;
                 } else {
                     client.create(db_name)?;
                 }
                 created_db = true;
-                if db_mode == "sample" {
-                    client.restore(db_name, Path::new(sql_file), |_, _| {})?;
+                if let Some(sql) = &sample {
+                    client.restore(db_name, sql.path(), |_, _| {})?;
                 }
             }
         }
@@ -540,7 +596,12 @@ where
             let backup = base_dir.join(format!(".scaffold-old-{}", uuid::Uuid::new_v4()));
             fs::rename(&dest_dir, &backup)?;
             if let Err(err) = fs::rename(&prepared, &dest_dir) {
-                fs::rename(&backup, &dest_dir)?;
+                if let Err(rollback) = fs::rename(&backup, &dest_dir) {
+                    return Err(SnekBoxError::Storage(format!(
+                        "Không thay được thư mục dự án: {err}. Thư mục gốc còn ở {}. {rollback}",
+                        backup.display()
+                    )));
+                }
                 return Err(err.into());
             }
             return Ok(Some(backup));
@@ -550,23 +611,51 @@ where
         Ok(None)
     })();
 
-    if let Err(err) = run_res {
-        if created_db && !db_name.trim().is_empty() {
-            if let Some(client) = db_client {
-                let _ = client.drop(db_name, db_name);
+    let mut warnings = Vec::new();
+    match run_res {
+        Err(error) => {
+            if let Some(client) = database {
+                if let Some(backup) = &db_backup {
+                    if let Err(rollback) =
+                        client.recreate(db_name).and_then(|_| client.restore(db_name, backup, |_, _| {}))
+                    {
+                        warnings.push(format!("Khôi phục DB thất bại. Bản sao: {}. {rollback}", backup.display()));
+                    }
+                } else if created_db {
+                    let cleanup = if db_write.is_some() {
+                        client.drop(db_name, db_name)
+                    } else {
+                        client.begin_write(db_name).and_then(|_write| client.drop(db_name, db_name))
+                    };
+                    if let Err(cleanup) = cleanup {
+                        warnings.push(format!("Không dọn được database {db_name}. {cleanup}"));
+                    }
+                }
+            }
+            if prepared.exists() {
+                if let Err(cleanup) = fs::remove_dir_all(&prepared) {
+                    warnings.push(format!("Không dọn được thư mục tạm {}. {cleanup}", prepared.display()));
+                }
+            }
+            if parent_mode == "new" {
+                let _ = fs::remove_dir(base_dir);
+            }
+            return if warnings.is_empty() {
+                Err(error)
+            } else {
+                Err(SnekBoxError::Service(format!("{error} {}", warnings.join(" "))))
+            };
+        }
+        Ok(Some(backup)) => {
+            if let Err(error) = fs::remove_dir_all(&backup) {
+                warnings.push(format!("Bản thư mục cũ còn ở {}. {error}", backup.display()));
             }
         }
-        if prepared.try_exists()? {
-            fs::remove_dir_all(&prepared)?;
-        }
-        return Err(err);
-    }
-    if let Ok(Some(backup)) = run_res {
-        fs::remove_dir_all(backup)?;
+        Ok(None) => {}
     }
 
     let relative_path = if parent_clean.is_empty() {
-        folder.clone()
+        folder.to_string()
     } else {
         format!("{}/{}", parent_clean, folder)
     };
@@ -580,6 +669,8 @@ where
         "destDir": dest_dir.display().to_string(),
         "dbName": db_name,
         "dbMode": db_mode,
+        "sitePath": site_path,
+        "warnings": warnings,
         "envContent": env_content
     }))
 }
@@ -590,11 +681,32 @@ mod tests {
     use tempfile::tempdir;
 
     fn create(www: &Path, source: &Path, db_mode: &str) -> Result<Value> {
+        fs::create_dir_all(www)?;
         let vars = HashMap::from([("randomKey".into(), "new-key".into())]);
         scaffold_project(
-            www, "", "shop", "folder", source.to_str().unwrap(), "", "full",
-            true, false, &vars, None, "shop_db", db_mode, "", "", &www.join("tmp"), |_| {},
+            www, "root", "", "shop", "folder", source.to_str().unwrap(), "", "full",
+            true, false, &vars, None, "shop_db", db_mode, "", "", &www.join("tmp"), &www.join("backups"), |_| {},
         )
+    }
+
+    #[test]
+    fn parent_selection_uses_directories_on_disk_and_preserves_their_names() {
+        let root = tempdir().unwrap();
+        let www = root.path();
+        fs::write(www.join("index.php"), "").unwrap();
+        assert_eq!(list_parents(www).unwrap()["parents"], json!([]));
+        assert!(scaffold_destination(www, "existing", &current_month_folder(), "shop").is_err());
+        fs::create_dir(www.join("New folder")).unwrap();
+        fs::create_dir(www.join("project")).unwrap();
+        fs::write(www.join("project/index.php"), "").unwrap();
+        assert_eq!(list_parents(www).unwrap()["parents"], json!(["New folder"]));
+        assert_eq!(
+            scaffold_destination(www, "existing", "New folder", "Shop Mới").unwrap(),
+            www.join("New folder/shop_moi")
+        );
+        assert!(!www.join("New folder/shop_moi").exists());
+        fs::remove_dir(www.join("New folder")).unwrap();
+        assert!(scaffold_destination(www, "existing", "New folder", "Shop Mới").is_err());
     }
 
     #[test]

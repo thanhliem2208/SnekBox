@@ -937,6 +937,7 @@ pub fn run() {
             ipc::storage::migration_run,
             ipc::storage::migration_rollback_export,
             ipc::projects::scaffold_info,
+            ipc::projects::scaffold_preview,
             ipc::projects::scaffold_env_template,
             ipc::projects::scaffold_create,
             ipc::projects::presets_list,

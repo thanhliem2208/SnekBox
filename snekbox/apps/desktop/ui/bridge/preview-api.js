@@ -201,7 +201,18 @@
     gitBranches: () => [{ name: 'main', current: true }, { name: 'develop', current: false }],
     gitLog: () => [{ hash: 'a12bc34', author: 'Demo', subject: 'Cập nhật giao diện trang chủ', date: 'Hôm nay' }, { hash: 'b56de78', author: 'Demo', subject: 'Bổ sung giao diện responsive', date: 'Hôm qua' }],
     gitDiff: () => 'diff --git a/assets/css/style.css b/assets/css/style.css\n--- a/assets/css/style.css\n+++ b/assets/css/style.css\n@@ -1 +1 @@\n-.page { padding: 16px; }\n+.page { padding: 24px; }',
-    scaffoldInfo: () => ({ currentMonth: '26t12', parents: ['26t12', 'demo'], wwwRoot: 'C:/SnekBox/www', mysqlPort: 3306, httpsAllSites: true, randomKey: 'preview-only', sources: { folders: [{ label: 'NASANICORE mẫu', path: 'templates/nasani' }], zips: [], sqlSamples: [] } }),
+    scaffoldInfo: (destinationRoot = 'C:/SnekBox/www', sourceRoot = destinationRoot) => ({
+      www: destinationRoot, sourceRoot: sourceRoot || destinationRoot,
+      currentMonth: '26t12', parents: ['26t12'],
+      mysqlPort: settings.mysqlPort, apachePort: settings.apachePort, apacheSslPort: settings.apacheSslPort,
+      tld: settings.tld, httpsAllSites: settings.httpsAllSites, randomKey: 'preview-only',
+      sources: { folders: [{ label: 'Dự án mẫu', path: (sourceRoot || destinationRoot) + '/demo-shop' }], zips: [], sqlSamples: [] }
+    }),
+    scaffoldPreview: ({ destinationRoot, parent, projectName }) => [
+      destinationRoot, parent,
+      projectName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '')
+    ].filter(Boolean).join('/'),
     scaffoldEnvTemplate: () => env(sites[0]),
     presetsList: () => [],
     deployProfilesList: () => [],
