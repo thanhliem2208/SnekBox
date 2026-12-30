@@ -1,4 +1,5 @@
 use crate::AppState;
+use super::sites::{apply_current_site_vhosts, save_site_and_apply_apache, site_website_url};
 use snekbox_backup::list_backups;
 use snekbox_core::{IpcResponse, ServiceState};
 use snekbox_database::DatabaseClient;
@@ -708,19 +709,6 @@ pub async fn project_workspace_start(
     session.steps.clear();
     session.ui_actions.clear();
 
-    let use_https = settings.https_all_sites || site.https;
-    let scheme = if use_https { "https" } else { "http" };
-    let port = if use_https {
-        settings.apache_ssl_port
-    } else {
-        settings.apache_port
-    };
-    let base_url = if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-        format!("{}://{}", scheme, site.host)
-    } else {
-        format!("{}://{}:{}", scheme, site.host, port)
-    };
-
     let db_id = settings.database_server.clone();
     let apache_installed = by_id
         .get("apache")
@@ -787,11 +775,8 @@ pub async fn project_workspace_start(
             },
             "site_enable" => {
                 let patch = json!({ "name": site.name, "enabled": true });
-                match set_site(&st.paths, &settings, &by_id, &patch) {
-                    Ok(list) => {
-                        let with_https = apply_https(list, &settings);
-                        let _ = prepare_certificates(&st.paths, &with_https)
-                            .and_then(|certs| write_vhosts(&st.paths, &settings, &by_id, Some(&certs)));
+                match save_site_and_apply_apache(&st, &patch, false).await {
+                    Ok(_) => {
                         site.enabled = true;
                         Ok(("Đã bật".into(), Value::Null))
                     }
@@ -801,7 +786,9 @@ pub async fn project_workspace_start(
             "service_apache" => {
                 let already_running = st.manager.lock().await.state("apache") == ServiceState::Running;
                 if already_running {
-                    Ok(("Đang chạy".into(), Value::Null))
+                    apply_current_site_vhosts(&st, &settings, &by_id).await
+                        .map(|_| ("Đã áp dụng cấu hình website".into(), Value::Null))
+                        .map_err(|error| (error.to_string(), Value::Null))
                 } else if let Err(e) = ensure_apache_deps(&st.paths, &settings, &registry) {
                     Err((e.to_string(), Value::Null))
                 } else {
@@ -868,21 +855,16 @@ pub async fn project_workspace_start(
                     Ok(("Mở terminal tích hợp".into(), Value::Null))
                 }
             }
-            "open_url" => app
-                .opener()
-                .open_url(format!("{}/", base_url), None::<&str>)
-                .map(|_| ("Đã mở".into(), Value::Null))
-                .map_err(|e| (e.to_string(), Value::Null)),
-            "open_admin" => {
-                let admin_path = if site.admin_path.starts_with('/') {
-                    site.admin_path.clone()
+            "open_url" | "open_admin" => {
+                if st.manager.lock().await.state("apache") != ServiceState::Running {
+                    Err(("Hãy khởi động Apache trong SnekBox trước khi mở website.".into(), Value::Null))
                 } else {
-                    format!("/{}", site.admin_path)
-                };
-                app.opener()
-                    .open_url(format!("{}{}", base_url, admin_path), None::<&str>)
-                    .map(|_| ("Đã mở".into(), Value::Null))
-                    .map_err(|e| (e.to_string(), Value::Null))
+                    site_website_url(&st, &settings, &site, step_id == "open_admin")
+                        .map_err(|error| error.to_string())
+                        .and_then(|url| app.opener().open_url(url, None::<&str>).map_err(|error| error.to_string()))
+                        .map(|_| ("Đã mở".into(), Value::Null))
+                        .map_err(|error| (error, Value::Null))
+                }
             }
             _ => Ok(("Xong".into(), Value::Null)),
         };

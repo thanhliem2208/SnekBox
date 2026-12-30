@@ -442,16 +442,11 @@
       btn.addEventListener('click', () => switchTab(btn.dataset.pdTab));
     });
     document.querySelector('#pd-open-web')?.addEventListener('click', () => {
-      if (!currentDetail) return;
-      const s = currentDetail.site;
-      const cfg = snekbox.state.current.settings;
-      snekbox.request(() => window.api.openUrl(`${s.https ? 'https://' : 'http://'}${s.host}:${s.https ? cfg.apacheSslPort : cfg.apachePort}`));
+      if (currentDetail) snekbox.openSiteWebsite(currentDetail.site.name);
     });
     document.querySelector('#pd-open-admin')?.addEventListener('click', () => {
       if (!currentDetail?.site?.adminPath) return;
-      const s = currentDetail.site;
-      const cfg = snekbox.state.current.settings;
-      snekbox.request(() => window.api.openUrl(`${s.https ? 'https://' : 'http://'}${s.host}:${s.https ? cfg.apacheSslPort : cfg.apachePort}${s.adminPath}`));
+      snekbox.openSiteWebsite(currentDetail.site.name, true);
     });
     document.querySelector('#pd-open-editor')?.addEventListener('click', () => {
       if (currentDetail) snekbox.request(() => window.api.openEditor(currentDetail.site.name));

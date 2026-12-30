@@ -1,7 +1,21 @@
 use crate::{SnekBoxError, Result};
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
+
+pub fn strip_windows_path_prefix(value: &str) -> Cow<'_, str> {
+    let Some(path) = value.strip_prefix(r"\\?\").or_else(|| value.strip_prefix("//?/")) else {
+        return Cow::Borrowed(value);
+    };
+    if let Some(share) = path.strip_prefix(r"UNC\").or_else(|| path.strip_prefix("UNC/")) {
+        return Cow::Owned(format!("//{share}"));
+    }
+    if matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return Cow::Borrowed(path);
+    }
+    Cow::Borrowed(value)
+}
 
 pub fn valid_service_id(id: &str) -> Result<String> {
     static RE: OnceLock<Regex> = OnceLock::new();

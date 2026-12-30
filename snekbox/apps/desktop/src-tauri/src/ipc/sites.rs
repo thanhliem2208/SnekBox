@@ -1,6 +1,7 @@
 use crate::AppState;
+use snekbox_config::Settings;
 use snekbox_core::{
-    normalize_site_name, HostStatusEntry, IpcResponse, ServiceState, SiteRecord,
+    normalize_site_name, HostStatusEntry, IpcResponse, ServiceManifest, ServiceState, SiteRecord, SnekBoxError,
 };
 use snekbox_services::{
     extract_zip_safe, hosts_block, hosts_status, prepare_certificates,
@@ -10,10 +11,13 @@ use snekbox_storage::{
     apply_https, clear_site_cache as clean_cache, create_site as mk_site, load_sites,
     remove_site as rm_site, resolve_site_directory, set_site as update_site,
 };
+use snekbox_storage::sites::{restore_site_config, set_site_with_previous};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
 fn copy_dir_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
@@ -198,80 +202,128 @@ pub async fn set_site(
     st: State<'_, AppState>,
     value: Value,
 ) -> Result<IpcResponse<Vec<SiteRecord>>, String> {
+    if let Err(error) = st.try_begin_busy() {
+        return Ok(IpcResponse::err(error));
+    }
+    let result = save_site_and_apply_apache(&st, &value, true).await;
+    st.track_active_processes();
+    st.end_busy();
+    st.emit_status(&app);
+    Ok(IpcResponse::from_result(result))
+}
+
+pub(crate) async fn save_site_and_apply_apache(st: &AppState, value: &Value, start_when_enabled: bool) -> snekbox_core::Result<Vec<SiteRecord>> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
 
-    if let Some(php_id) = value.get("php").and_then(|v| v.as_str()).map(str::trim) {
-        if !php_id.is_empty() {
-            let php_dir = by_id
-                .get(php_id)
-                .and_then(|m| m.install_dir.as_deref())
-                .map(|d| st.paths.root.join(d))
-                .unwrap_or_else(|| st.paths.bin.join("php").join(php_id));
-            if !php_dir.join("php-cgi.exe").exists() && !php_dir.join("php.exe").exists() {
-                return Ok(IpcResponse::err(format!("Phiên bản PHP '{}' chưa được cài đặt.", php_id)));
-            }
+    if let Some(php_override) = value.get("php").and_then(Value::as_str) {
+        let php_id = if php_override.is_empty() { settings.php_runtime.as_str() } else { php_override };
+        let runtime = by_id.get(php_id).filter(|runtime| runtime.is_php())
+            .ok_or_else(|| SnekBoxError::Validation("Chọn phiên bản PHP đã đăng ký.".into()))?;
+        let php_dir = runtime.install_dir.as_ref().map(|dir| st.paths.root.join(dir))
+            .unwrap_or_else(|| st.paths.bin.join("php").join(php_id));
+        if !php_dir.join("php-cgi.exe").is_file() {
+            return Err(SnekBoxError::Validation(format!("PHP '{php_id}' chưa được cài hoặc thiếu php-cgi.exe.")));
         }
     }
 
-    let site_name = value
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let prev_site = load_sites(&st.paths, &settings)
-        .ok()
-        .and_then(|l| l.into_iter().find(|s| s.name == site_name));
-    let vhosts_file = st.paths.service_runtime_dir("apache").join("vhosts.conf");
-    let prev_vhosts = fs::read_to_string(&vhosts_file).ok();
-
-    let updated = match update_site(&st.paths, &settings, &by_id, &value) {
-        Ok(list) => list,
-        Err(e) => return Ok(IpcResponse::err(e.to_string())),
-    };
-
-    let with_https = apply_https(updated.clone(), &settings);
-    let cert_and_vhosts = prepare_certificates(&st.paths, &with_https)
-        .and_then(|certs| write_vhosts(&st.paths, &settings, &by_id, Some(&certs)));
-    if let Err(err) = cert_and_vhosts {
-        if let Some(prev) = prev_site {
-            let rollback = json!({
-                "name": prev.name,
-                "php": prev.php_override,
-                "https": prev.https,
-                "enabled": prev.enabled,
-                "docroot": prev.docroot_override,
-                "path": prev.path_override,
-            });
-            let _ = update_site(&st.paths, &settings, &by_id, &rollback);
-        }
-        return Ok(IpcResponse::err(err.to_string()));
-    }
-
-    let next_vhosts = fs::read_to_string(&vhosts_file).ok();
-    let vhosts_changed = prev_vhosts != next_vhosts;
-    let turned_on = value.get("enabled").and_then(|v| v.as_bool()) == Some(true)
-        && prev_site.as_ref().map(|s| !s.enabled).unwrap_or(false);
-
+    let name = value.get("name").and_then(Value::as_str).unwrap_or_default();
+    let mut manager = st.manager.lock().await;
+    let was_running = manager.state("apache") == ServiceState::Running;
+    let (updated, previous) = set_site_with_previous(&st.paths, &settings, &by_id, value)?;
+    let was_disabled = previous.as_ref().and_then(|site| site.get("enabled")).and_then(Value::as_bool) == Some(false);
+    let turned_on = was_disabled && value.get("enabled").and_then(Value::as_bool) == Some(true);
     let apache_installed = by_id
         .get("apache")
         .map(|m| snekbox_services::is_service_installed(m, &settings, &st.paths.root))
         .unwrap_or(false);
-    if apache_installed {
-        let mut mgr = st.manager.lock().await;
-        if mgr.state("apache") == ServiceState::Running && vhosts_changed {
-            let _ = mgr.restart("apache", &settings).await;
-            drop(mgr);
-            st.track_active_processes();
-        } else if turned_on && mgr.state("apache") != ServiceState::Running {
-            let _ = mgr.start("apache", &settings).await;
-            drop(mgr);
-            st.track_active_processes();
+
+    let applied = async {
+        let with_https = apply_https(updated.clone(), &settings);
+        let certs = prepare_certificates(&st.paths, &with_https)?;
+        let (_, content) = write_vhosts(&st.paths, &settings, &by_id, Some(&certs))?;
+        if was_running {
+            manager.apply_apache_vhosts(&settings, &content).await?;
+        } else if start_when_enabled && turned_on && apache_installed {
+            manager.start("apache", &settings).await?;
         }
+        Ok::<_, SnekBoxError>(())
+    }.await;
+
+    if let Err(error) = applied {
+        let recovery = async {
+            restore_site_config(&st.paths, name, previous.as_ref())?;
+            let (_, restored) = write_vhosts(&st.paths, &settings, &by_id, None)?;
+            if was_running {
+                if manager.state("apache") == ServiceState::Running {
+                    manager.apply_apache_vhosts(&settings, &restored).await?;
+                } else {
+                    manager.start("apache", &settings).await?;
+                }
+            }
+            Ok::<_, SnekBoxError>(())
+        }.await;
+        return match recovery {
+            Ok(()) => Err(error),
+            Err(recovery_error) => Err(SnekBoxError::Service(format!("{error} Không khôi phục được cấu hình site trước đó: {recovery_error}"))),
+        };
     }
 
+    Ok(updated)
+}
+
+pub(crate) async fn apply_current_site_vhosts(
+    st: &AppState,
+    settings: &Settings,
+    services: &HashMap<String, ServiceManifest>,
+) -> snekbox_core::Result<()> {
+    let mut manager = st.manager.lock().await;
+    if manager.state("apache") != ServiceState::Running {
+        return Err(SnekBoxError::Service("Hãy khởi động Apache trong SnekBox trước khi mở website.".into()));
+    }
+    let sites = apply_https(load_sites(&st.paths, settings)?, settings);
+    let certs = prepare_certificates(&st.paths, &sites)?;
+    let (_, content) = write_vhosts(&st.paths, settings, services, Some(&certs))?;
+    manager.apply_apache_vhosts(settings, &content).await
+}
+
+pub(crate) fn site_website_url(st: &AppState, settings: &Settings, site: &SiteRecord, admin: bool) -> snekbox_core::Result<String> {
+    if !site.enabled {
+        return Err(SnekBoxError::Validation(format!("Hãy bật dự án {} trước khi mở website.", site.name)));
+    }
+    let hosts = fs::read_to_string(&st.hosts_path)?;
+    let status = hosts_status(&hosts, std::slice::from_ref(site));
+    match status.first().map(|entry| entry.status.as_str()) {
+        Some("ready") => (),
+        Some("conflict") => return Err(SnekBoxError::Conflict(format!("Domain {} có mục hosts xung đột.", site.host))),
+        _ => return Err(SnekBoxError::NotFound(format!("Hãy đồng bộ hosts để mở {}.", site.host))),
+    }
+    let https = settings.https_all_sites || site.https;
+    let (scheme, port, standard) = if https { ("https", settings.apache_ssl_port, 443) } else { ("http", settings.apache_port, 80) };
+    let address = if port == standard { site.host.clone() } else { format!("{}:{port}", site.host) };
+    let path = if admin { site.admin_path.trim_start_matches('/') } else { "" };
+    Ok(format!("{scheme}://{address}/{path}"))
+}
+
+#[tauri::command]
+pub async fn open_site_website(app: AppHandle, st: State<'_, AppState>, name: String, admin: bool) -> Result<IpcResponse<bool>, String> {
+    if let Err(error) = st.try_begin_busy() {
+        return Ok(IpcResponse::err(error));
+    }
+    let result = async {
+        let settings = st.settings.read().unwrap().clone();
+        let services = st.registry.read().unwrap().by_id_map();
+        let site = load_sites(&st.paths, &settings)?.into_iter().find(|site| site.name == name)
+            .ok_or_else(|| SnekBoxError::NotFound(format!("Không tìm thấy dự án {name}.")))?;
+        let url = site_website_url(&st, &settings, &site, admin)?;
+        apply_current_site_vhosts(&st, &settings, &services).await?;
+        app.opener().open_url(url, None::<&str>).map_err(|error| SnekBoxError::Service(error.to_string()))?;
+        Ok(true)
+    }.await;
+    st.track_active_processes();
+    st.end_busy();
     st.emit_status(&app);
-    Ok(IpcResponse::ok(updated))
+    Ok(IpcResponse::from_result(result))
 }
 
 #[tauri::command]
@@ -323,41 +375,52 @@ pub fn clear_site_cache(st: State<'_, AppState>, name: String) -> IpcResponse<Va
 }
 
 #[tauri::command]
-pub fn sync_hosts(
+pub async fn sync_hosts(
     app: AppHandle,
     st: State<'_, AppState>,
-) -> IpcResponse<Vec<HostStatusEntry>> {
+) -> Result<IpcResponse<Vec<HostStatusEntry>>, String> {
     let settings = st.settings.read().unwrap().clone();
     let by_id = st.registry.read().unwrap().by_id_map();
     let site_list = match load_sites(&st.paths, &settings) {
         Ok(l) => l,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
-    let with_https = apply_https(site_list.clone(), &settings);
-    let _ = prepare_certificates(&st.paths, &with_https);
-    let _ = write_vhosts(&st.paths, &settings, &by_id, None);
     let block = match hosts_block(&site_list, "127.0.0.1") {
         Ok(b) => b,
-        Err(e) => return IpcResponse::err(e.to_string()),
+        Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
-    if let Err(e) = apply_hosts_sync(&st.hosts_path, &block) {
-        return IpcResponse::err(e.to_string());
+    let hosts_path = st.hosts_path.clone();
+    match tauri::async_runtime::spawn_blocking(move || apply_hosts_sync(&hosts_path, &block)).await {
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => return Ok(IpcResponse::err(error.to_string())),
+        Err(error) => return Ok(IpcResponse::err(error.to_string())),
     }
+    let applied = async {
+        let mut manager = st.manager.lock().await;
+        let with_https = apply_https(load_sites(&st.paths, &settings)?, &settings);
+        let certs = prepare_certificates(&st.paths, &with_https)?;
+        let (_, vhosts) = write_vhosts(&st.paths, &settings, &by_id, Some(&certs))?;
+        manager.apply_apache_vhosts(&settings, &vhosts).await
+    }.await;
+    st.track_active_processes();
     let content = fs::read_to_string(&st.hosts_path).unwrap_or_default();
     let status = hosts_status(&content, &site_list);
     st.emit_status(&app);
+    if let Err(error) = applied {
+        return Ok(IpcResponse::err(error.to_string()));
+    }
     let conflicts: Vec<String> = status
         .iter()
         .filter(|h| h.status == "conflict")
         .map(|h| h.host.clone())
         .collect();
     if !conflicts.is_empty() {
-        return IpcResponse::err(format!(
+        return Ok(IpcResponse::err(format!(
             "Phát hiện mục hosts xung đột ngoài khối SnekBox: {}",
             conflicts.join(", ")
-        ));
+        )));
     }
-    IpcResponse::ok(status)
+    Ok(IpcResponse::ok(status))
 }
 
 #[tauri::command]

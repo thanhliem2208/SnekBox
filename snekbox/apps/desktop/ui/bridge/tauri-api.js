@@ -96,6 +96,7 @@
     openExternalPath: filePath => invoke('open_external_path', { filePath }),
     openConfig: key => invoke('open_config', { key }),
     openSite: name => invoke('open_site', { name }),
+    openSiteWebsite: (name, admin = false) => invoke('open_site_website', { name, admin }),
     openEditor: name => invoke('open_editor', { name }),
     openTerminal: name => invoke('open_terminal', { name }),
     telemetrySystem: () => invoke('telemetry_system'),

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -769,6 +770,14 @@ impl ServiceManager {
                 .as_ref()
                 .and_then(|s| s.stop_timeout)
                 .unwrap_or(5_000);
+            #[cfg(windows)]
+            let timeout = if id == "apache" && service.as_ref().is_some_and(|svc| svc.stop.is_none())
+                && signal_apache(mc.pid, "shutdown").is_err()
+            {
+                0
+            } else {
+                timeout
+            };
             let started = Instant::now();
             while started.elapsed() < Duration::from_millis(timeout) {
                 if mc.child.try_wait().ok().flatten().is_some() {
@@ -802,6 +811,32 @@ impl ServiceManager {
         self.start(id, settings).await
     }
 
+    pub async fn apply_apache_vhosts(&mut self, settings: &Settings, content: &str) -> Result<()> {
+        if self.state("apache") != ServiceState::Running
+            || self.apache_config.as_deref() == Some(content)
+        {
+            return Ok(());
+        }
+        let apache = self.services.get("apache")
+            .ok_or_else(|| SnekBoxError::NotFound("Không tìm thấy cấu hình Apache.".into()))?;
+        let mut check = resolve_command(apache, &self.build_context(settings), &self.paths.root)?;
+        check.args.push("-t".into());
+        run_blocking_command(&check, 5_000).map_err(|error| {
+            SnekBoxError::Service(format!("Apache không chấp nhận cấu hình site: {error}"))
+        })?;
+        #[cfg(windows)]
+        if let (Some(child), Some(revision)) = (self.children.get("apache"), crate::vhosts::vhosts_revision(content)) {
+            if signal_apache(child.pid, "restart").is_ok()
+                && wait_for_apache_response(settings.apache_port, Some(revision)).await.is_ok()
+            {
+                self.apache_config = Some(content.to_string());
+                return Ok(());
+            }
+        }
+        self.restart("apache", settings).await?;
+        wait_for_apache_response(settings.apache_port, None).await
+    }
+
     pub async fn stop_all(&mut self, settings: &Settings) -> Result<()> {
         let mut ids: Vec<String> = self.children.keys().cloned().collect();
         ids.reverse();
@@ -810,6 +845,53 @@ impl ServiceManager {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn signal_apache(pid: u32, action: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    let name: Vec<u16> = format!("ap{pid}_{action}\0").encode_utf16().collect();
+    unsafe {
+        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if event.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let result = if SetEvent(event) == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+        CloseHandle(event);
+        result
+    }
+}
+
+async fn wait_for_apache_response(port: u16, revision: Option<&str>) -> Result<()> {
+    let check_header = revision.map(|id| format!("X-SnekBox-Check: {id}\r\n")).unwrap_or_default();
+    let request = format!("HEAD /.snekbox-config HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{check_header}\r\n");
+    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = tokio::time::timeout(Duration::from_millis(500), async {
+                let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                let mut connection = tokio::net::TcpStream::connect(address).await?;
+                connection.write_all(request.as_bytes()).await?;
+                let mut lines = BufReader::new(connection.take(8192)).lines();
+                let http = lines.next_line().await?.is_some_and(|line| line.starts_with("HTTP/"));
+                let Some(revision) = revision.filter(|_| http) else {
+                    return Ok::<_, std::io::Error>(http);
+                };
+                while let Some(line) = lines.next_line().await?.filter(|line| !line.is_empty()) {
+                    if line.split_once(':').is_some_and(|(name, value)| name.eq_ignore_ascii_case("X-SnekBox-Config") && value.trim() == revision) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }).await;
+            if matches!(response, Ok(Ok(true))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await;
+    ready.map_err(|_| SnekBoxError::Service("Apache chưa phản hồi HTTP sau khi áp dụng cấu hình site.".into()))
 }
 
 fn resolve_port(port: &PortValue, vars: &Value) -> Option<u16> {

@@ -1,12 +1,21 @@
 use crate::ssl::{existing_certificates, SiteCertificate};
 use snekbox_config::Settings;
+use snekbox_core::validation::strip_windows_path_prefix;
 use snekbox_core::{valid_host, HostStatusEntry, SnekBoxError, Result, ServiceManifest, SiteRecord};
 use snekbox_storage::{apply_https, load_sites, write_text_atomic, WorkspacePaths};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::OnceLock;
+
+const REVISION_HEADER: &str = "Header always set X-SnekBox-Config ";
+
+#[cfg(windows)]
+pub(crate) fn vhosts_revision(content: &str) -> Option<&str> {
+    content.lines().find_map(|line| line.strip_prefix(REVISION_HEADER))?.split_whitespace().next()
+}
 
 pub fn config_path(value: &str) -> Result<String> {
     if value
@@ -17,7 +26,7 @@ pub fn config_path(value: &str) -> Result<String> {
             "Đường dẫn cấu hình Apache không hợp lệ.".into(),
         ));
     }
-    Ok(value.replace('\\', "/"))
+    Ok(strip_windows_path_prefix(value).replace('\\', "/"))
 }
 
 fn validate_site_for_vhost(site: &SiteRecord) -> Result<()> {
@@ -73,8 +82,13 @@ pub fn render_vhost(
         String::new()
     };
     let docroot = config_path(&site.docroot)?;
+    let host_pattern = if site.name == "localhost" {
+        "(localhost|127[.]0[.]0[.]1)".to_string()
+    } else {
+        site.host.replace('.', "[.]")
+    };
     Ok(format!(
-        "<VirtualHost 127.0.0.1:{}>\n    ServerName {}\n    DocumentRoot \"{}\"\n    <Directory \"{}\">\n        Options Indexes FollowSymLinks ExecCGI\n        AllowOverride All\n        Require all granted{}\n    </Directory>{}{}\n</VirtualHost>",
+        "<VirtualHost 127.0.0.1:{}>\n    ServerName {}\n    RewriteEngine On\n    RewriteCond %{{HTTP_HOST}} !^{host_pattern}[.]?(:[0-9]+)?$ [NC]\n    RewriteRule ^ - [E=nokeepalive:1,R=404,L]\n    DocumentRoot \"{}\"\n    <Directory \"{}\">\n        Options Indexes FollowSymLinks ExecCGI\n        AllowOverride All\n        Require all granted{}\n    </Directory>{}{}\n</VirtualHost>",
         apache_port, site.host, docroot, docroot, dir_php, extra_dirs, vhost_php
     ))
 }
@@ -103,11 +117,13 @@ fn render_localhost_overrides(
     all_sites: &[SiteRecord],
     runtime_root: &Path,
 ) -> String {
-    let root_norm = localhost
-        .docroot
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
+    let directory_prefix = |value: &str| {
+        let dir = strip_windows_path_prefix(value).replace('\\', "/");
+        format!("{}/", dir.trim_end_matches('/').to_ascii_lowercase())
+    };
+    let root_prefix = directory_prefix(&localhost.docroot);
+    let canonical_prefix = fs::canonicalize(&localhost.docroot).ok()
+        .map(|path| directory_prefix(&path.to_string_lossy()));
     let mut entries: Vec<(&SiteRecord, String, String)> = all_sites
         .iter()
         .filter(|s| s.name != "localhost" && !s.php.is_empty())
@@ -117,21 +133,24 @@ fn render_localhost_overrides(
             } else {
                 s.docroot.as_str()
             };
-            let dir = raw_dir.replace('\\', "/");
+            let dir = strip_windows_path_prefix(raw_dir).replace('\\', "/");
             let lower = dir.trim_end_matches('/').to_ascii_lowercase();
             (s, dir, lower)
         })
-        .filter(|(_, _, lower)| lower.starts_with(&format!("{}/", root_norm)))
+        .filter(|(_, _, lower)| {
+            lower.starts_with(&root_prefix)
+                || canonical_prefix.as_ref().is_some_and(|prefix| lower.starts_with(prefix))
+        })
         .collect();
     entries.sort_by_key(|(_, _, l)| l.len());
     let mut out = String::new();
     for (item, dir, _) in entries {
         let php_path = if !item.php_dir.is_empty() {
-            item.php_dir.replace('\\', "/")
+            strip_windows_path_prefix(&item.php_dir).replace('\\', "/")
         } else {
             format!(
                 "{}/php/{}",
-                runtime_root.display().to_string().replace('\\', "/"),
+                strip_windows_path_prefix(&runtime_root.to_string_lossy()).replace('\\', "/"),
                 item.php
             )
         };
@@ -194,7 +213,13 @@ pub fn render_vhosts(
             blocks.push(render_ssl_vhost(site, settings, runtime_root, cert)?);
         }
     }
-    Ok(format!("{}{}", prefix, blocks.join("\n\n")))
+    let content = format!("{}{}", prefix, blocks.join("\n\n"));
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    let revision = format!("{:016x}", hasher.finish());
+    Ok(format!(
+        "<IfModule headers_module>\n{REVISION_HEADER}{revision} \"expr=req('X-SnekBox-Check') == '{revision}'\"\n</IfModule>\n{content}"
+    ))
 }
 
 pub fn hosts_block(sites: &[SiteRecord], address: &str) -> Result<String> {
@@ -378,6 +403,8 @@ mod tests {
         };
         let conf = render_vhost(&site, 80, Path::new("D:/SnekBox/bin"), "").unwrap();
         assert!(conf.contains("ServerName shop.test"));
+        assert!(conf.contains("RewriteCond %{HTTP_HOST} !^shop[.]test[.]?(:[0-9]+)?$ [NC]"));
+        assert!(conf.contains("RewriteRule ^ - [E=nokeepalive:1,R=404,L]"));
         assert!(conf.contains("php83/php-cgi.exe"));
 
         let existing = "127.0.0.1 custom.local\n";
@@ -386,5 +413,30 @@ mod tests {
         assert!(updated.contains("127.0.0.1 shop.test"));
         let status = hosts_status(&updated, &[site]);
         assert_eq!(status[0].status, "ready");
+    }
+
+    #[test]
+    fn renders_windows_site_paths_for_both_domains_and_localhost() {
+        let localhost = SiteRecord {
+            name: "localhost".into(),
+            host: "localhost".into(),
+            docroot: "D:/SnekBox/www".into(),
+            php: "php84".into(),
+            ..SiteRecord::default()
+        };
+        let site = SiteRecord {
+            name: "shop".into(),
+            host: "shop.test".into(),
+            directory: r"\\?\D:\SnekBox\www\shop".into(),
+            docroot: r"\\?\D:\SnekBox\www\shop\public".into(),
+            php: "php85".into(),
+            php_dir: "//?/D:/SnekBox/bin/php/php85".into(),
+            ..SiteRecord::default()
+        };
+        let config = render_vhosts(&[localhost, site], &Settings::default(), Path::new("D:/SnekBox/bin"), &HashMap::new()).unwrap();
+        assert!(config.contains("DocumentRoot \"D:/SnekBox/www/shop/public\""));
+        assert!(config.contains("<Directory \"D:/SnekBox/www/shop\">"));
+        assert_eq!(config.matches("D:/SnekBox/bin/php/php85/php-cgi.exe").count(), 2);
+        assert!(!config.contains("//?/"));
     }
 }

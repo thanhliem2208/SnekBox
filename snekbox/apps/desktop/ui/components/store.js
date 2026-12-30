@@ -190,6 +190,12 @@ snekbox.request = async (action, success) => {
   return data;
 };
 
+snekbox.openSiteWebsite = async (name, admin = false) => {
+  const opened = await snekbox.request(() => window.api.openSiteWebsite(name, admin));
+  if (opened && !admin) await window.api.projectMarkOpened(name);
+  return opened;
+};
+
 snekbox.mutate = async (action, message) => {
   snekbox.state.pending = true;
   snekbox.showNotice('');

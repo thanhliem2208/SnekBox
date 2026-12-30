@@ -24,20 +24,25 @@
     document.querySelector('#sites-bulk-count').textContent = `Đã chọn ${count} dự án`;
   }
 
+  function siteWebsiteUrl(site, settings) {
+    const port = site.https ? settings.apacheSslPort : settings.apachePort;
+    const portSuffix = port === (site.https ? 443 : 80) ? '' : `:${port}`;
+    return `${site.https ? 'https' : 'http'}://${site.host}${portSuffix}`;
+  }
+
   function buildSiteMenuItems(site, data) {
-    const url = `${site.https ? 'https://' : 'http://'}${site.host}:${site.https ? data.settings.apacheSslPort : data.settings.apachePort}`;
-    const adminUrl = site.adminPath ? `${url}${site.adminPath}` : '';
+    const url = siteWebsiteUrl(site, data.settings);
     const items = [
       { label: 'Bắt đầu làm việc', hint: 'PHP Env', action: () => openWorkspaceLaunch(site.name) },
       { label: 'Mở trang chi tiết', hint: 'Tab', action: () => snekbox.modules.projectDetail?.open(site.name) },
-      { label: 'Mở website ↗', action: () => { window.api.projectMarkOpened(site.name); snekbox.request(() => window.api.openUrl(url)); } }
+      { label: 'Mở website ↗', action: () => snekbox.openSiteWebsite(site.name) }
     ];
     const openItems = [];
-    if (adminUrl) {
-      openItems.push({ label: 'Mở trang Admin ↗', action: () => snekbox.request(() => window.api.openUrl(adminUrl)) });
+    if (site.adminPath) {
+      openItems.push({ label: 'Mở trang Admin ↗', action: () => snekbox.openSiteWebsite(site.name, true) });
     }
     openItems.push(
-      { label: 'Mở Web + Editor', action: () => { snekbox.request(() => window.api.openUrl(url)); snekbox.request(() => window.api.openEditor(site.name)); } },
+      { label: 'Mở Web + Editor', action: () => { snekbox.openSiteWebsite(site.name); snekbox.request(() => window.api.openEditor(site.name)); } },
       { label: 'Copy domain', action: () => navigator.clipboard?.writeText(url).then(() => snekbox.toast(`Đã sao chép ${url}`, 'success')) },
       { label: 'Mở thư mục', action: () => snekbox.request(() => window.api.openSite(site.name)) },
       { label: 'Mở Terminal tích hợp', action: () => snekbox.modules.terminal?.openForSite(site.name) },
@@ -221,7 +226,7 @@
         link.addEventListener('click', () => snekbox.modules.projectDetail?.open(site.name));
         const sub = snekbox.makeEl('span', 'item-name__sub', site.type.toUpperCase());
         sub.addEventListener('click', () => {
-          const u = `${site.https ? 'https://' : 'http://'}${site.host}`;
+          const u = siteWebsiteUrl(site, data.settings);
           navigator.clipboard?.writeText(u).then(() => snekbox.toast(`Đã sao chép ${u}`, 'success'));
         });
         const metadata = snekbox.makeEl('span', 'project-row__meta');
@@ -247,7 +252,16 @@
           phpSelect.append(opt);
         });
         phpSelect.value = site.phpOverride || '';
-        phpSelect.addEventListener('change', () => snekbox.mutate(() => window.api.setSite({ name: site.name, php: phpSelect.value }), `Đã đổi PHP cho ${site.name}.`));
+        phpSelect.addEventListener('change', async () => {
+          const php = phpSelect.value;
+          phpSelect.disabled = true;
+          try {
+            const result = await snekbox.mutate(() => window.api.setSite({ name: site.name, php }), `Đã đổi PHP cho ${site.name}.`);
+            if (!result) phpSelect.value = site.phpOverride || '';
+          } finally {
+            phpSelect.disabled = false;
+          }
+        });
         phpCell.append(phpSelect);
 
         const dbCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--secondary');
@@ -273,11 +287,7 @@
         const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
         const workBtn = snekbox.button('Làm việc', () => openWorkspaceLaunch(site.name));
         workBtn.classList.add('button--compact', 'project-row__work');
-        const webBtn = snekbox.button('↗', () => {
-          window.api.projectMarkOpened(site.name);
-          const u = `${site.https ? 'https://' : 'http://'}${site.host}:${site.https ? data.settings.apacheSslPort : data.settings.apachePort}`;
-          snekbox.request(() => window.api.openUrl(u));
-        }, false, 'quiet');
+        const webBtn = snekbox.button('↗', () => snekbox.openSiteWebsite(site.name), false, 'quiet');
         webBtn.classList.add('button--compact', 'project-row__web');
         webBtn.disabled = !isEnabled;
         webBtn.title = 'Mở website';
@@ -299,7 +309,7 @@
       if (!site) continue;
       const status = data.hosts?.find(h => h.host === site.host)?.status || 'missing';
       row.dataset.hostStatus = status;
-      const hints = [status === 'ready' ? (site.https ? 'https://' : 'http://') + site.host : status === 'conflict' ? 'Hosts xung đột' : 'Cần đồng bộ hosts'];
+      const hints = [status === 'ready' ? siteWebsiteUrl(site, data.settings) : status === 'conflict' ? 'Hosts xung đột' : 'Cần đồng bộ hosts'];
       if (site.type === 'nasani') hints.push('NASANI');
       if (site.archived) hints.push('Đã lưu trữ');
       row.dataset.search = snekbox.searchText([site.name, site.host, site.directory, site.dbName, site.tag, site.type, site.php, site.group].filter(Boolean).join(' '));

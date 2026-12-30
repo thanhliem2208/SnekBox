@@ -897,6 +897,7 @@ pub fn run() {
             ipc::sites::sites,
             ipc::sites::create_site,
             ipc::sites::set_site,
+            ipc::sites::open_site_website,
             ipc::sites::remove_site,
             ipc::sites::clear_site_cache,
             ipc::sites::sync_hosts,

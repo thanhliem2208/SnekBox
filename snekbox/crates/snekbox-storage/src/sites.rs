@@ -1,6 +1,7 @@
 use crate::atomic::{read_json_strict, write_json_atomic};
 use crate::paths::{LayoutMode, WorkspacePaths};
 use snekbox_config::Settings;
+use snekbox_core::validation::strip_windows_path_prefix;
 use snekbox_core::{
     normalize_site_name, valid_domain_label, valid_site_name, SnekBoxError, Result,
     ServiceManifest, SiteRecord,
@@ -57,7 +58,8 @@ pub fn inside_dir(parent: &Path, target: &Path) -> bool {
 }
 
 pub fn resolve_site_directory(www: &Path, value_path: &str) -> Result<PathBuf> {
-    let trimmed = value_path.trim();
+    let path = strip_windows_path_prefix(value_path.trim());
+    let trimmed = path.as_ref();
     if trimmed.is_empty()
         || trimmed
             .chars()
@@ -99,7 +101,7 @@ pub fn format_stored_path(www: &Path, directory: &Path) -> String {
             }
         }
     }
-    directory.display().to_string()
+    strip_windows_path_prefix(&directory.to_string_lossy()).into_owned()
 }
 
 pub fn is_nasani_project(dir: &Path) -> bool {
@@ -503,6 +505,15 @@ pub fn set_site(
     services: &HashMap<String, ServiceManifest>,
     value: &Value,
 ) -> Result<Vec<SiteRecord>> {
+    set_site_with_previous(paths, settings, services, value).map(|(sites, _)| sites)
+}
+
+pub fn set_site_with_previous(
+    paths: &WorkspacePaths,
+    settings: &Settings,
+    services: &HashMap<String, ServiceManifest>,
+    value: &Value,
+) -> Result<(Vec<SiteRecord>, Option<Value>)> {
     let obj = value
         .as_object()
         .ok_or_else(|| SnekBoxError::Validation("Cấu hình site không hợp lệ.".into()))?;
@@ -557,10 +568,9 @@ pub fn set_site(
         resolve_docroot(&site_dir, dr)?;
     }
 
-    let configured = read_configured_map(paths)?;
-    let mut next_obj = configured
-        .get(&name)
-        .and_then(|v| v.as_object())
+    let previous = read_configured_map(paths)?.remove(&name);
+    let mut next_obj = previous.as_ref()
+        .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
 
@@ -607,7 +617,20 @@ pub fn set_site(
     }
 
     write_site_entry(paths, &name, &Value::Object(next_obj))?;
-    load_sites(paths, settings)
+    let sites = load_sites(paths, settings).inspect_err(|_| {
+        let _ = restore_site_config(paths, &name, previous.as_ref());
+    })?;
+    Ok((sites, previous))
+}
+
+pub fn restore_site_config(paths: &WorkspacePaths, name: &str, previous: Option<&Value>) -> Result<()> {
+    if !valid_site_name(name) {
+        return Err(SnekBoxError::Validation("Tên site không hợp lệ.".into()));
+    }
+    match previous {
+        Some(entry) => write_site_entry(paths, name, entry),
+        None => delete_site_entry(paths, name),
+    }
 }
 
 pub fn remove_site(paths: &WorkspacePaths, settings: &Settings, name: &str) -> Result<Vec<SiteRecord>> {

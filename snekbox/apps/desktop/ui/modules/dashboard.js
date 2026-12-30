@@ -211,12 +211,7 @@
       openBtn.type = 'button';
       openBtn.title = 'Mở website';
       openBtn.setAttribute('aria-label', `Mở website ${site.host}`);
-      openBtn.addEventListener('click', () => {
-        const port = site.https ? data.settings.apacheSslPort : data.settings.apachePort;
-        const url = `${site.https ? 'https://' : 'http://'}${site.host}:${port}`;
-        window.api.projectMarkOpened(site.name);
-        snekbox.request(() => window.api.openUrl(url));
-      });
+      openBtn.addEventListener('click', () => snekbox.openSiteWebsite(site.name));
       actions.append(openBtn);
       li.append(main, actions);
       return li;
