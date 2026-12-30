@@ -90,9 +90,11 @@ pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
-pub async fn refresh_php_runtimes(st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
+pub async fn refresh_php_runtimes(
+    st: State<'_, AppState>,
+) -> Result<IpcResponse<AppStateSnapshot>, String> {
     if let Err(e) = st.try_begin_busy() {
-        return IpcResponse::err(e);
+        return Ok(IpcResponse::err(e));
     }
     {
         let mut manager = st.manager.lock().await;
@@ -107,7 +109,7 @@ pub async fn refresh_php_runtimes(st: State<'_, AppState>) -> IpcResponse<AppSta
         }
     }
     st.end_busy();
-    IpcResponse::ok(st.build_snapshot())
+    Ok(IpcResponse::ok(st.build_snapshot()))
 }
 
 #[tauri::command]
