@@ -114,6 +114,39 @@ pub fn validate_sql_file(file: &str) -> Result<PathBuf> {
     Ok(fs::canonicalize(&p).unwrap_or(p))
 }
 
+fn database_directive() -> &'static regex::bytes::Regex {
+    static DIRECTIVE: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    DIRECTIVE.get_or_init(|| regex::bytes::Regex::new(
+        r"(?i-u)^\s*(?:(?:CREATE|DROP|ALTER)\s+(?:DATABASE|SCHEMA)\b[^;]*|USE\s+`?[^\s`;]+`?)\s*;\s*$"
+    ).unwrap())
+}
+
+pub fn strip_database_directives(line: &str) -> Option<String> {
+    let line = line.trim_start_matches('\u{feff}');
+    (!database_directive().is_match(line.as_bytes())).then(|| line.to_string())
+}
+
+pub fn prepare_single_database_sql(source: &Path, destination: &Path) -> Result<()> {
+    let mut input = BufReader::new(File::open(source)?);
+    let mut output = File::create(destination)?;
+    let mut buffer = Vec::new();
+    let mut first_line = true;
+    while input.read_until(b'\n', &mut buffer)? > 0 {
+        let line = if first_line {
+            buffer.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buffer)
+        } else {
+            &buffer
+        };
+        if !database_directive().is_match(line) {
+            output.write_all(line)?;
+        }
+        first_line = false;
+        buffer.clear();
+    }
+    output.sync_all()?;
+    Ok(())
+}
+
 pub fn validate_read_only_sql(sql: &str) -> Result<String> {
     let cleaned = sql.trim().trim_end_matches(';').trim();
     if cleaned.is_empty() || cleaned.len() > 1000 {
@@ -736,8 +769,13 @@ impl DatabaseClient {
         if !info.is_file() || info.len() == 0 {
             return Err(SnekBoxError::Validation("Chọn tệp SQL có nội dung.".into()));
         }
+        let prepared = tempfile::NamedTempFile::new()?;
+        prepare_single_database_sql(sql_file, prepared.path())?;
+        if fs::metadata(prepared.path())?.len() == 0 {
+            return Err(SnekBoxError::Validation("Tệp SQL không có nội dung để nhập vào database đã chọn.".into()));
+        }
         let backup = backup_dir.map(|dir| self.safety_backup(name, dir)).transpose()?;
-        let bytes = self.restore(name, sql_file, on_progress).map_err(|error| {
+        let bytes = self.restore(name, prepared.path(), on_progress).map_err(|error| {
             let backup_note = backup.as_ref()
                 .map(|file| format!(" Bản sao trước khi ghi: {}.", file.display()))
                 .unwrap_or_default();
@@ -1048,17 +1086,18 @@ mod tests {
         let target = format!("sb_{id}_copy");
         let temp = tempfile::tempdir().unwrap();
         let sql = temp.path().join("import.sql");
-        fs::write(&sql, "INSERT INTO pages VALUES ('https://old.test/path');").unwrap();
+        fs::write(&sql, format!("CREATE DATABASE IF NOT EXISTS `{target}`;\nUSE `{target}`;\nINSERT INTO pages VALUES ('https://old.test/path');")).unwrap();
         client.create(&source).unwrap();
         let run = || {
             client.run_sql_text(Some(&source), "CREATE TABLE pages (body TEXT); INSERT INTO pages VALUES ('https://old.test'), ('s:16:\"https://old.test\";');", true).unwrap();
+            client.create(&target).unwrap();
             let blocked = temp.path().join("blocked");
             fs::write(&blocked, "regular file").unwrap();
             assert!(client.import_existing(&source, &sql, Some(&blocked), |_, _| {}).is_err());
             assert_eq!(client.run_sql_text(Some(&source), "SELECT COUNT(*) FROM pages", true).unwrap().trim(), "2");
             let (_, backup) = client.import_existing(&source, &sql, Some(temp.path()), |_, _| {}).unwrap();
             let backup = backup.unwrap();
-            client.create(&target).unwrap();
+            assert!(client.tables(&target).unwrap().is_empty());
             client.restore(&target, &backup, |_, _| {}).unwrap();
             assert_eq!(client.run_sql_text(Some(&target), "SELECT COUNT(*) FROM pages", true).unwrap().trim(), "2");
             assert!(client.clone_database(&source, &target, temp.path(), |_, _, _| {}).is_err());

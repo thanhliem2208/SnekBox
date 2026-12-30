@@ -37,7 +37,7 @@ Tài liệu đối chiếu giữa `window.api` (trong `apps/desktop/ui/bridge/ta
 | Luồng | Hợp đồng |
 |---|---|
 | Thay domain | `replace_domain_preview` trả kết nối, cột khớp, số lượt khớp theo cột và số giá trị có dạng PHP serialize bị bỏ qua. `replace_domain_execute` nhận nguyên kết quả qua `preview`, đối chiếu lại và bắt buộc sao lưu. |
-| Nhập SQL và seed | `restore_database_file` mặc định `backupFirst = true`. `nasani_seed_run` luôn sao lưu DB đã có. Gửi `endpoint` để đối chiếu máy chủ trên màn hình xác nhận. `safetyBackup` chứa vị trí bản sao khi thao tác hoàn tất. |
+| Nhập SQL và seed | `restore_database_file` mặc định `backupFirst = true`. `nasani_seed_run` luôn sao lưu DB đã có. Gửi `endpoint` để đối chiếu máy chủ trên màn hình xác nhận. Khi chuẩn bị bản dump, bỏ các dòng lệnh riêng dùng để tạo, xóa, sửa hoặc chuyển database. `safetyBackup` chứa vị trí bản sao khi thao tác hoàn tất. |
 | Phục hồi dự án | `backup_restore_preview` nhận `id`, `targetMode`, `targetName`. `backup_restore` nhận thêm `preview`. `data.status = partial` có nghĩa thao tác đã bắt đầu và có bước lỗi. Xem `steps`, `failedStage`, `recoveryDirectory` và `safetyBackup`. |
 | Đa ngôn ngữ | Quét sử dụng kết nối workspace. Gửi `endpoint`, `database`, `sourceLang`, `targetLang`, `selectedTables` và `site` vào `multilang_preview`. `multilang_execute` nhận thêm `preview`, đối chiếu lại trước khi ghi. `multilang_sync_config` là lệnh riêng cho `endpoint`, `database`, `site`, `targetLang` và `config` đã xác nhận. |
 

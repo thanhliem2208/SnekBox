@@ -4,15 +4,15 @@ use snekbox_core::{normalize_site_name, SnekBoxError, Result, ServiceManifest, S
 use snekbox_database::{validate_db_name, DatabaseClient};
 use snekbox_projects::render_env;
 use snekbox_storage::{load_sites, set_site, write_json_atomic, write_text_atomic, WorkspacePaths};
-use regex::Regex;
+pub use snekbox_database::client::{prepare_single_database_sql as sanitize_sql_for_temp_restore, strip_database_directives};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 use sysinfo::Disks;
 use tokio_util::sync::CancellationToken;
@@ -84,34 +84,6 @@ fn sha256_file(path: &Path) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(hex::encode(hasher.finalize()))
-}
-
-pub fn strip_database_directives(line: &str) -> Option<String> {
-    let cleaned = line.trim_start_matches('\u{feff}');
-    static CREATE_RE: OnceLock<Regex> = OnceLock::new();
-    static DROP_RE: OnceLock<Regex> = OnceLock::new();
-    static USE_RE: OnceLock<Regex> = OnceLock::new();
-    let create_re = CREATE_RE.get_or_init(|| Regex::new(r"(?i)^\s*CREATE\s+DATABASE\b[^;]*;\s*$").unwrap());
-    let drop_re = DROP_RE.get_or_init(|| Regex::new(r"(?i)^\s*DROP\s+DATABASE\b[^;]*;\s*$").unwrap());
-    let use_re = USE_RE.get_or_init(|| Regex::new(r"(?i)^\s*USE\s+`?[^`;\s]+`?\s*;\s*$").unwrap());
-    if create_re.is_match(cleaned) || drop_re.is_match(cleaned) || use_re.is_match(cleaned) {
-        None
-    } else {
-        Some(cleaned.to_string())
-    }
-}
-
-pub fn sanitize_sql_for_temp_restore(src: &Path, dst: &Path) -> Result<()> {
-    let input = BufReader::new(File::open(src)?);
-    let mut output = File::create(dst)?;
-    for line in input.lines() {
-        let line = line?;
-        if let Some(clean) = strip_database_directives(&line) {
-            writeln!(output, "{}", clean)?;
-        }
-    }
-    output.sync_all()?;
-    Ok(())
 }
 
 pub fn list_backups(paths: &WorkspacePaths) -> Vec<BackupEntry> {
