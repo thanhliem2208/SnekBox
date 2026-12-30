@@ -7,7 +7,7 @@
     "preview": "node scripts/preview-ui.js",
     "prestart": "npm run build:dashboard",
     "start": "cargo run --manifest-path snekbox/Cargo.toml -p snekbox-desktop",
-    "test": "node --test scripts/ui-theme.test.js scripts/ui-polling.test.js scripts/ui-database-groups.test.js snekbox/apps/desktop/dashboard/helpers.test.mjs",
+    "test": "node --test scripts/ui-theme.test.js scripts/ui-polling.test.js scripts/ui-database-groups.test.js scripts/ui-data-operations.test.js snekbox/apps/desktop/dashboard/helpers.test.mjs",
     "test:rust": "cargo test --manifest-path snekbox/Cargo.toml --workspace",
     "build:dashboard": "npm --prefix snekbox/apps/desktop/dashboard run build",
     "prebuild": "npm run build:dashboard",

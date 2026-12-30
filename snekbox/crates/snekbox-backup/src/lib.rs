@@ -2,7 +2,7 @@ pub mod backup;
 pub mod scheduler;
 
 pub use backup::{
-    create_backup, delete_backup, list_backups, restore_backup, sanitize_sql_for_temp_restore,
+    create_backup, delete_backup, list_backups, preview_restore_backup, restore_backup, restore_backup_checked, sanitize_sql_for_temp_restore,
     strip_database_directives, test_restore_backup, verify_backup, BackupEntry,
 };
 pub use scheduler::{

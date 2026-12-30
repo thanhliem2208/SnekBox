@@ -1,7 +1,7 @@
 use crate::AppState;
 use chrono::{Duration, Utc};
 use snekbox_backup::{
-    create_backup, delete_backup, list_backups, load_backup_schedule, restore_backup,
+    create_backup, delete_backup, list_backups, load_backup_schedule, preview_restore_backup, restore_backup_checked,
     save_backup_schedule, test_restore_backup, update_backup_schedule, verify_backup, BackupEntry,
     BackupSchedule,
 };
@@ -135,46 +135,40 @@ pub async fn backup_test_restore(
 }
 
 #[tauri::command]
-pub async fn backup_restore(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
+pub async fn backup_restore_preview(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
     let settings = st.settings.read().unwrap().clone();
-    let by_id = st.registry.read().unwrap().by_id_map();
-    let db_client = DatabaseClient::from_workspace(&st.paths, &settings).ok();
-    let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let target_mode = value
-        .get("targetMode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("original");
-    let target_name = value
-        .get("targetName")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let backup_before_overwrite = value
-        .get("backupBeforeOverwrite")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    match restore_backup(
-        &st.paths,
-        &settings,
-        &by_id,
-        id,
-        target_mode,
-        target_name,
-        backup_before_overwrite,
-        db_client.as_ref(),
-    ) {
-        Ok(res) => {
-            let _ = append_activity(
-                &st.paths.activity_file(),
-                "backup",
-                "Phục hồi backup",
-                res["project"].as_str().unwrap_or(id),
-                "ok",
-                target_mode,
-            );
-            Ok(IpcResponse::ok(res))
-        }
-        Err(e) => Ok(IpcResponse::err(e.to_string())),
+    let paths = st.paths.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let client = DatabaseClient::from_workspace(&paths, &settings).ok();
+        let field = |key: &str| value[key].as_str().unwrap_or("");
+        preview_restore_backup(&paths, &settings, field("id"), field("targetMode"), field("targetName"), client.as_ref())
+    }).await.map_err(|error| error.to_string())?;
+    Ok(IpcResponse::from_result(result))
+}
+
+#[tauri::command]
+pub async fn backup_restore(st: State<'_, AppState>, value: Value) -> Result<IpcResponse<Value>, String> {
+    if !value["preview"].is_object() {
+        return Ok(IpcResponse::err("Hãy xem trước đích phục hồi."));
     }
+    let settings = st.settings.read().unwrap().clone();
+    let services = st.registry.read().unwrap().by_id_map();
+    let paths = st.paths.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let client = DatabaseClient::from_workspace(&paths, &settings).ok();
+        let field = |key: &str| value[key].as_str().unwrap_or("");
+        let restored = restore_backup_checked(
+            &paths, &settings, &services, field("id"), field("targetMode"), field("targetName"),
+            client.as_ref(), Some(&value["preview"])
+        )?;
+        let _ = append_activity(
+            &paths.activity_file(), "backup", "Phục hồi backup",
+            restored["project"].as_str().unwrap_or(field("id")),
+            restored["status"].as_str().unwrap_or("failed"), field("targetMode"),
+        );
+        Ok(restored)
+    }).await.map_err(|error| error.to_string())?;
+    Ok(IpcResponse::from_result(result))
 }
 
 #[tauri::command]

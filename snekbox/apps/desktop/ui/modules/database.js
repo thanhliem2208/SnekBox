@@ -3,6 +3,7 @@
   const GROUP_PREF_KEY = 'snekbox:db-group-prefix';
   const EXPANDED_GROUPS_KEY = 'snekbox:db-expanded-groups';
   let lastReplacePreview = null;
+  let replaceRevision = 0;
   let databaseLoad = 0;
   let groupByPrefix = true;
   let expandedGroups = new Set();
@@ -147,7 +148,7 @@
     const { entries } = groupDatabasesByPrefix(
       (list || []).map(name => detailedMap.get(name) || { name, isSystem: false })
     );
-    ['#sql-editor-db', '#db-cmp-a', '#db-cmp-b', '#db-rep-db'].forEach(sel => {
+    ['#sql-editor-db', '#db-cmp-a', '#db-cmp-b', '#db-rep-db', '#db-restore-target'].forEach(sel => {
       const el = document.querySelector(sel);
       if (!el) return;
       if (!list.length) {
@@ -160,6 +161,11 @@
       }
       const prev = el.value;
       const nodes = [];
+      if (sel === '#db-restore-target') {
+        const placeholder = snekbox.makeEl('option', 'field__option', 'Chọn database đích');
+        placeholder.value = '';
+        nodes.push(placeholder);
+      }
       for (const entry of entries) {
         if (entry.type === 'group') {
           const groupEl = snekbox.makeEl('optgroup', 'field__group');
@@ -194,17 +200,43 @@
   function openSafeRestoreDialog(dbName, filePath) {
     const dialog = document.querySelector('#db-restore-dialog');
     const meta = document.querySelector('#db-restore-meta');
+    const target = document.querySelector('#db-restore-target');
+    populateDbSelects(snekbox.state.databases || []);
+    target.value = (snekbox.state.databases || []).includes(dbName) ? dbName : '';
+    document.querySelector('#db-restore-backup-first').checked = true;
+    const submit = document.querySelector('#db-restore-submit');
+    const syncTarget = () => { submit.disabled = !target.value; };
+    target.onchange = syncTarget;
+    syncTarget();
+    const endpoint = `127.0.0.1:${snekbox.state.current?.settings?.mysqlPort ?? '—'}`;
     const r1 = snekbox.makeEl('div', 'check-row');
-    r1.append(snekbox.makeEl('strong', 'validator-item__title', 'Database đích (Local)'), snekbox.makeEl('code', 'inline-code', dbName));
+    r1.append(snekbox.makeEl('strong', 'validator-item__title', 'Máy chủ đích'), snekbox.makeEl('code', 'inline-code', endpoint));
     const r2 = snekbox.makeEl('div', 'check-row');
     r2.append(snekbox.makeEl('strong', 'validator-item__title', 'File SQL'), snekbox.makeEl('code', 'inline-code', filePath));
     meta.replaceChildren(r1, r2);
     document.querySelector('#db-restore-form').onsubmit = async event => {
       event.preventDefault();
+      const name = target.value;
+      if (!name || submit.disabled) return;
       const backupFirst = document.querySelector('#db-restore-backup-first').checked;
-      dialog.close();
-      await snekbox.mutate(() => window.api.restoreDatabaseFile(dbName, filePath, backupFirst), `Đã import SQL vào ${dbName}.`);
-      loadDatabases();
+      submit.disabled = true;
+      try {
+        const result = await snekbox.invokeData(() => window.api.restoreDatabaseFile(name, filePath, backupFirst, endpoint));
+        if (!result) return;
+        dialog.close();
+        if (result.safetyBackup) {
+          snekbox.modal.openDetailReport({
+            title: `Đã nhập SQL vào ${name}`,
+            logText: result.safetyBackup,
+            actions: [{ label: 'Mở thư mục sao lưu', action: () => snekbox.request(() => window.api.openPath('backups')) }]
+          });
+        } else {
+          snekbox.toast(`Đã nhập SQL vào ${name}.`, 'success');
+        }
+        loadDatabases();
+      } finally {
+        syncTarget();
+      }
     };
     document.querySelector('#db-restore-cancel').onclick = () => dialog.close();
     document.querySelector('#db-restore-abort').onclick = () => dialog.close();
@@ -231,6 +263,7 @@
 
   function createDatabaseRow(db, links, port, groupPrefix = '') {
     const tr = snekbox.makeEl('tr', groupPrefix ? 'data-table__row db-child-row' : 'data-table__row');
+    tr.dataset.importDatabase = db.name;
     if (groupPrefix) tr.dataset.dbParent = groupPrefix.toLowerCase();
     const nameCell = snekbox.makeEl('th', 'data-table__cell');
     nameCell.scope = 'row';
@@ -534,11 +567,26 @@
       const body = snekbox.makeEl('div', 'activity-item__body');
       body.append(
         snekbox.makeEl('strong', 'activity-item__title', `${it.operation.toUpperCase()} · ${it.database}`),
-        snekbox.makeEl('span', 'activity-item__meta', `${it.file || it.detail || ''}${it.bytes ? ' · ' + snekbox.formatBytes(it.bytes) : ''}`)
+        snekbox.makeEl('span', 'activity-item__meta', ` ${[it.status === 'failed' && 'Lỗi', it.file, it.detail, it.bytes && snekbox.formatBytes(it.bytes)].filter(Boolean).join(' · ')}`)
       );
       li.append(body, snekbox.makeEl('span', 'activity-item__time', snekbox.timeAgo(it.at)));
       return li;
     }));
+  }
+
+  function replaceInputs() {
+    return {
+      db: document.querySelector('#db-rep-db').value,
+      oldD: document.querySelector('#db-rep-old').value.trim(),
+      newD: document.querySelector('#db-rep-new').value.trim()
+    };
+  }
+
+  function invalidateReplacePreview() {
+    replaceRevision++;
+    lastReplacePreview = null;
+    document.querySelector('#db-rep-run').disabled = true;
+    document.querySelector('#db-rep-result').replaceChildren();
   }
 
   function init() {
@@ -630,53 +678,79 @@
       out.replaceChildren(...nodes);
     });
 
+    document.querySelector('#db-rep-db')?.addEventListener('change', invalidateReplacePreview);
+    for (const selector of ['#db-rep-old', '#db-rep-new']) {
+      document.querySelector(selector)?.addEventListener('input', invalidateReplacePreview);
+    }
     document.querySelector('#db-rep-preview')?.addEventListener('click', async () => {
-      const db = document.querySelector('#db-rep-db').value;
-      const oldD = document.querySelector('#db-rep-old').value.trim();
-      const newD = document.querySelector('#db-rep-new').value.trim();
-      const res = await snekbox.invokeData(() => window.api.replaceDomainPreview(db, oldD, newD));
-      if (!res) return;
-      lastReplacePreview = { db, oldD, newD };
-      document.querySelector('#db-rep-run').disabled = res.totalRows === 0;
+      invalidateReplacePreview();
+      const revision = replaceRevision;
+      const { db, oldD, newD } = replaceInputs();
+      const result = await snekbox.invokeData(() => window.api.replaceDomainPreview(db, oldD, newD));
+      if (!result || revision !== replaceRevision) return;
+      const current = replaceInputs();
+      if (db !== current.db || oldD !== current.oldD || newD !== current.newD) return;
+      lastReplacePreview = { db, oldD, newD, result };
+      document.querySelector('#db-rep-run').disabled = result.totalRows === 0;
       const out = document.querySelector('#db-rep-result');
-      if (!res.matches.length) {
-        out.replaceChildren(snekbox.progress.emptyState({ title: 'Không tìm thấy dòng khớp', desc: `Không có bản ghi nào chứa "${oldD}".` }));
-      } else {
-        out.replaceChildren(...res.matches.map(m => {
-          const card = snekbox.makeEl('div', 'validator-item validator-item--warn');
-          card.append(snekbox.makeEl('strong', 'validator-item__title', `${m.table}.${m.column}`), snekbox.makeEl('p', 'validator-item__detail', `${m.count} dòng khớp`));
-          return card;
-        }));
-      }
+      const items = result.matches.map(item => {
+        const card = snekbox.makeEl('div', 'validator-item validator-item--warn');
+        const skipped = item.skippedSerialized ? ` · Bỏ qua ${item.skippedSerialized} giá trị có dạng PHP serialize` : '';
+        card.append(
+          snekbox.makeEl('strong', 'validator-item__title', `${item.table}.${item.column}`),
+          snekbox.makeEl('p', 'validator-item__detail', `${item.count} lượt khớp theo cột${skipped}`)
+        );
+        return card;
+      });
+      out.replaceChildren(...(items.length ? items : [snekbox.progress.emptyState({
+        title: 'Không tìm thấy giá trị khớp', desc: `Không có giá trị nào chứa "${oldD}".`
+      })]));
     });
 
     document.querySelector('#db-rep-run')?.addEventListener('click', () => {
-      if (!lastReplacePreview) return;
-      const { db, oldD, newD } = lastReplacePreview;
+      const preview = lastReplacePreview;
+      if (!preview || !preview.result.totalRows) return;
+      const { db, oldD, newD, result } = preview;
       snekbox.modal.confirmAction({
         title: 'Thay thế domain trong database',
-        description: `Sẽ tự động backup ${db} trước khi thay "${oldD}" → "${newD}". Tiếp tục?`,
-        confirmLabel: 'Backup & Thay thế',
+        description: `Sao lưu ${db} tại ${result.endpoint} rồi thay "${oldD}" → "${newD}" trên ${result.totalRows} lượt khớp theo cột.`,
+        confirmLabel: 'Sao lưu và thay thế',
         danger: true,
         onConfirm: async () => {
-          const res = await snekbox.mutate(() => window.api.replaceDomainExecute(db, oldD, newD, true), `Đã cập nhật ${db}.`);
-          if (res) document.querySelector('#db-rep-run').disabled = true;
+          const current = replaceInputs();
+          if (lastReplacePreview !== preview || db !== current.db || oldD !== current.oldD || newD !== current.newD) return;
+          invalidateReplacePreview();
+          const report = await snekbox.invokeData(() => window.api.replaceDomainExecute(db, oldD, newD, result));
+          if (report) snekbox.modal.openDetailReport({
+            title: `Đã cập nhật ${db}`,
+            logText: `Bản sao trước khi ghi:\n${report.backupFile}`,
+            actions: [{ label: 'Mở thư mục sao lưu', action: () => snekbox.request(() => window.api.openPath('backups')) }]
+          });
         }
       });
     });
 
     const viewEl = document.querySelector('#view-databases');
+    const dropSql = async (element, path) => {
+      if (!element || !viewEl.contains(element)) return;
+      const db = element.closest('[data-import-database]')?.dataset.importDatabase || '';
+      const sql = path || await snekbox.invokeData(() => window.api.pickSql());
+      if (sql) openSafeRestoreDialog(db, sql);
+    };
     if (viewEl) {
       viewEl.addEventListener('dragover', event => { event.preventDefault(); viewEl.classList.add('drop-zone--active'); });
       viewEl.addEventListener('dragleave', () => viewEl.classList.remove('drop-zone--active'));
       viewEl.addEventListener('drop', event => {
         event.preventDefault();
         viewEl.classList.remove('drop-zone--active');
-        const file = [...(event.dataTransfer?.files || [])].find(f => f.name.toLowerCase().endsWith('.sql'));
-        if (!file?.path) return;
-        const db = snekbox.state.databases[0] || '';
-        if (!db) { snekbox.toast('Hãy tạo hoặc chọn database đích trước.', 'warning'); return; }
-        openSafeRestoreDialog(db, file.path);
+        const file = [...(event.dataTransfer?.files || [])].find(item => /\.sql$/i.test(item.name));
+        if (file) dropSql(event.target, file.path);
+      });
+      window.api.onFileDrop?.(({ paths, position }) => {
+        const path = paths?.find(item => /\.sql$/i.test(item));
+        if (!path || !position) return;
+        const scale = window.devicePixelRatio || 1;
+        dropSql(document.elementFromPoint(position.x / scale, position.y / scale), path);
       });
     }
   }

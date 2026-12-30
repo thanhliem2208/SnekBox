@@ -438,6 +438,57 @@ pub fn scan_language_fields(
     }))
 }
 
+pub fn preview_multi_language(
+    client: &DatabaseClient, database: &str, source_lang: &str, target_lang: &str, selected: &[String],
+) -> Result<Value> {
+    let database = validate_db_name(database)?;
+    let source = validate_lang_key(source_lang)?;
+    let target = validate_lang_key(target_lang)?;
+    if source == target || selected.is_empty() {
+        return Err(SnekBoxError::Validation("Chọn ngôn ngữ đích khác nguồn và ít nhất một bảng.".into()));
+    }
+    let scan = scan_language_fields(Some(client), &database, &source, None)?;
+    if scan["source"] != "database" || scan["warning"].as_str().is_some_and(|warning| !warning.is_empty()) {
+        return Err(SnekBoxError::Service(scan["warning"].as_str().filter(|warning| !warning.is_empty())
+            .unwrap_or("Không đọc được cấu trúc database.").into()));
+    }
+    let schema: Vec<_> = scan["tables"].as_array().into_iter().flatten()
+        .filter(|item| selected.iter().any(|name| item["table"].as_str() == Some(name.as_str())))
+        .collect();
+    if schema.len() != selected.len() {
+        return Err(SnekBoxError::Conflict("Danh sách bảng đã thay đổi. Hãy quét lại.".into()));
+    }
+    let mut details = Vec::new();
+    for table in &schema {
+        let name = validate_ident(table["table"].as_str().unwrap_or_default())?;
+        let columns = table["columns"].as_array().ok_or_else(|| SnekBoxError::Validation("Thiếu cột ngôn ngữ.".into()))?;
+        let (adds, rows) = if table["mode"] == "row_clone" {
+            let column = validate_ident(columns.first().and_then(|col| col["name"].as_str()).unwrap_or_default())?;
+            let sql = format!(
+                "SELECT COUNT(CASE WHEN `{column}` = '{source}' THEN 1 END), COUNT(CASE WHEN `{column}` = '{target}' THEN 1 END) FROM `{name}`"
+            );
+            let counts = client.execute_query(&database, &sql, false, 1)?;
+            let row = counts.rows.first().filter(|row| row.len() == 2)
+                .ok_or_else(|| SnekBoxError::Service(format!("Không đọc được số dòng từ {name}.")))?;
+            let source_rows: u64 = row[0].parse().map_err(|_| SnekBoxError::Service(format!("Số dòng nguồn của {name} không hợp lệ.")))?;
+            let target_rows: u64 = row[1].parse().map_err(|_| SnekBoxError::Service(format!("Số dòng đích của {name} không hợp lệ.")))?;
+            details.push(json!({ "table": name, "columns": 0, "rows": if target_rows == 0 { source_rows } else { 0 }, "existingRows": target_rows }));
+            continue;
+        } else {
+            let existing = table["allColumnNames"].as_array().unwrap();
+            let adds = columns.iter().map(|column| format!(
+                "{}{}{}", column["prefix"].as_str().unwrap_or_default(), column["separator"].as_str().unwrap_or_default(), target
+            )).filter(|column| !existing.iter().any(|item| item.as_str().is_some_and(|name| name.eq_ignore_ascii_case(column)))).count();
+            (adds, 0)
+        };
+        details.push(json!({ "table": name, "columns": adds, "rows": rows }));
+    }
+    Ok(json!({
+        "database": database, "endpoint": client.endpoint(), "sourceLang": source, "targetLang": target,
+        "schema": schema, "details": details
+    }))
+}
+
 pub fn execute_multi_language(
     client: &DatabaseClient,
     database: &str,

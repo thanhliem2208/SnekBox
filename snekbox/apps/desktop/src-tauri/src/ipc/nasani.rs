@@ -1,9 +1,9 @@
 use crate::AppState;
 use snekbox_core::IpcResponse;
-use snekbox_database::DatabaseClient;
+use snekbox_database::{append_db_history, DatabaseClient};
 use snekbox_nasani::{
     apply_nasani_fixes, apply_record_fixes, check_nasani_compatibility, clean_unused_uploads,
-    clear_thumbs, compare_validation_reports, execute_multi_language, format_comparison_report,
+    clear_thumbs, compare_validation_reports, execute_multi_language, preview_multi_language, format_comparison_report,
     format_validation_report, inspect_project, list_databases, list_type_configs,
     list_validation_reports, load_validation_report, preview_nasani_fixes, preview_record_fixes,
     read_type_config, save_validation_report, scan_language_fields, switch_domain,
@@ -13,7 +13,7 @@ use snekbox_storage::{load_sites, write_text_atomic};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 fn find_site(st: &AppState, name: &str) -> Result<snekbox_core::SiteRecord, String> {
@@ -400,10 +400,15 @@ pub async fn nasani_export_report(
 }
 
 #[tauri::command]
-pub fn nasani_seed_run(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+pub async fn nasani_seed_run(app: AppHandle, value: Value) -> Result<IpcResponse<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || seed_from_sql(&app.state::<AppState>(), value))
+        .await.map_err(|error| error.to_string())
+}
+
+fn seed_from_sql(st: &AppState, value: Value) -> IpcResponse<Value> {
     let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let sql_file = value.get("sqlFile").and_then(|v| v.as_str()).unwrap_or("");
-    let site = match find_site(&st, name) {
+    let site = match find_site(st, name) {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(e),
     };
@@ -426,22 +431,31 @@ pub fn nasani_seed_run(st: State<'_, AppState>, value: Value) -> IpcResponse<Val
             .sql_samples
             .join(raw_sql_path.file_name().unwrap_or_default())
     };
-    if !sql_path.exists() {
-        return IpcResponse::err("Không tìm thấy file SQL mẫu.");
-    }
+    let sql_path = match snekbox_database::validate_sql_file(&sql_path.to_string_lossy()) {
+        Ok(file) => file,
+        Err(error) => return IpcResponse::err(error.to_string()),
+    };
     let settings = st.settings.read().unwrap().clone();
     let client = match DatabaseClient::from_workspace(&st.paths, &settings) {
         Ok(c) => c,
         Err(e) => return IpcResponse::err(e.to_string()),
     };
-    match client.restore(target_db, &sql_path, |_, _| {}) {
-        Ok(_) => IpcResponse::ok(json!({ "database": target_db, "sqlFile": sql_file })),
-        Err(e) => IpcResponse::err(e.to_string()),
+    if value["endpoint"].as_str().is_some_and(|expected| expected != client.endpoint()) {
+        return IpcResponse::err("Kết nối database đã đổi. Hãy xác nhận lại đích.");
     }
+    let result = client.import_existing(target_db, &sql_path, Some(&st.paths.backup_database_dir()), |_, _| {});
+    let (bytes, status, detail) = match &result {
+        Ok((bytes, backup)) => (*bytes, "ok", backup.as_ref().map(|file| file.display().to_string()).unwrap_or_default()),
+        Err(error) => (0, "failed", error.to_string()),
+    };
+    append_db_history(&st.paths.db_history_file(), "seed", target_db, sql_file, bytes, status, &detail);
+    IpcResponse::from_result(result.map(|(_, backup)| json!({
+        "database": target_db, "sqlFile": sql_file, "safetyBackup": backup
+    })))
 }
 
 #[tauri::command]
-pub fn multilang_databases(st: State<'_, AppState>, _conn: Option<Value>) -> IpcResponse<Value> {
+pub fn multilang_databases(st: State<'_, AppState>) -> IpcResponse<Value> {
     let settings = st.settings.read().unwrap().clone();
     let client = match DatabaseClient::from_workspace(&st.paths, &settings) {
         Ok(c) => c,
@@ -449,7 +463,7 @@ pub fn multilang_databases(st: State<'_, AppState>, _conn: Option<Value>) -> Ipc
     };
     IpcResponse::from_result(list_databases(&client).map(|mut v| {
         if let Some(obj) = v.as_object_mut() {
-            obj.insert("defaultPort".into(), json!(settings.mysql_port));
+            obj.insert("endpoint".into(), json!(client.endpoint()));
         }
         v
     }))
@@ -465,38 +479,101 @@ pub fn multilang_scan(st: State<'_, AppState>, value: Value) -> IpcResponse<Valu
         .and_then(|v| v.as_str())
         .unwrap_or("vi");
     let fallback = st.paths.sql_samples.join("database_null.sql");
-    IpcResponse::from_result(scan_language_fields(client.as_ref(), db, src_lang, Some(&fallback)))
+    IpcResponse::from_result(scan_language_fields(client.as_ref(), db, src_lang, Some(&fallback)).map(|mut scan| {
+        scan["endpoint"] = json!(client.as_ref().map(DatabaseClient::endpoint));
+        scan
+    }))
 }
 
-#[tauri::command]
-pub fn multilang_execute(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
-    let settings = st.settings.read().unwrap().clone();
-    let client = match DatabaseClient::from_workspace(&st.paths, &settings) {
-        Ok(c) => c,
-        Err(e) => return IpcResponse::err(e.to_string()),
-    };
-    let db = value.get("database").and_then(|v| v.as_str()).unwrap_or("");
-    let src = value.get("sourceLang").and_then(|v| v.as_str()).unwrap_or("vi");
-    let dst = value.get("targetLang").and_then(|v| v.as_str()).unwrap_or("en");
-    let tables: Vec<String> = value
-        .get("selectedTables")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|i| i.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    IpcResponse::from_result(execute_multi_language(&client, db, src, dst, &tables))
-}
-
-#[tauri::command]
-pub fn multilang_sync_config(value: Value) -> IpcResponse<Value> {
-    let dir = value.get("directory").and_then(|v| v.as_str()).unwrap_or("");
-    let lang = value.get("targetLang").and_then(|v| v.as_str()).unwrap_or("");
-    let label = value.get("label").and_then(|v| v.as_str()).unwrap_or("");
-    if dir.trim().is_empty() {
-        return IpcResponse::ok(json!({ "updated": false, "reason": "Chưa chọn site." }));
+fn multilang_plan(st: &AppState, client: &DatabaseClient, value: &Value) -> snekbox_core::Result<Value> {
+    use snekbox_core::SnekBoxError;
+    if value["endpoint"].as_str() != Some(client.endpoint().as_str()) {
+        return Err(SnekBoxError::Conflict("Kết nối workspace đã đổi. Hãy quét lại.".into()));
     }
-    IpcResponse::from_result(sync_config_app_langs(&PathBuf::from(dir), lang, label))
+    let field = |key: &str| value[key].as_str().unwrap_or("");
+    let tables: Vec<String> = serde_json::from_value(value["selectedTables"].clone())?;
+    let mut plan = preview_multi_language(client, field("database"), field("sourceLang"), field("targetLang"), &tables)?;
+    if !field("site").is_empty() {
+        let site = find_site(st, field("site")).map_err(SnekBoxError::NotFound)?;
+        if !site.db_name.eq_ignore_ascii_case(field("database")) {
+            return Err(SnekBoxError::Conflict("Dự án được chọn đang dùng database khác.".into()));
+        }
+        plan["site"] = json!(site.name);
+        plan["config"] = json!(PathBuf::from(site.directory).join("config").join("app.php"));
+    }
+    Ok(plan)
+}
+
+#[tauri::command]
+pub async fn multilang_preview(app: AppHandle, value: Value) -> Result<IpcResponse<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let settings = st.settings.read().unwrap().clone();
+        IpcResponse::from_result(DatabaseClient::from_workspace(&st.paths, &settings)
+            .and_then(|client| multilang_plan(&st, &client, &value)))
+    }).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn multilang_execute(app: AppHandle, value: Value) -> Result<IpcResponse<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || apply_multilang(&app.state::<AppState>(), value))
+        .await.map_err(|error| error.to_string())
+}
+
+fn apply_multilang(st: &AppState, value: Value) -> IpcResponse<Value> {
+    let settings = st.settings.read().unwrap().clone();
+    let result = (|| -> snekbox_core::Result<Value> {
+        let client = DatabaseClient::from_workspace(&st.paths, &settings)?;
+        let field = |key: &str| value[key].as_str().unwrap_or("");
+        let database = field("database");
+        let _write = client.begin_write(database)?;
+        let plan = multilang_plan(st, &client, &value)?;
+        if plan != value["preview"] {
+            return Err(snekbox_core::SnekBoxError::Conflict("Cấu trúc, số dòng hoặc đích đã đổi. Hãy xem trước lại.".into()));
+        }
+        let has_changes = plan["details"].as_array().into_iter().flatten().any(|item| {
+            item["columns"].as_u64().unwrap_or(0) > 0 || item["rows"].as_u64().unwrap_or(0) > 0
+        });
+        let tables: Vec<String> = serde_json::from_value(value["selectedTables"].clone())?;
+        if !has_changes {
+            return Ok(json!({ "database": database, "tablesProcessed": tables.len(), "columnsCreated": 0, "rowsUpdated": 0, "logs": ["Các bảng đã chọn không cần ghi thêm."] }));
+        }
+        let backup = client.safety_backup(database, &st.paths.backup_database_dir())?;
+        if multilang_plan(st, &client, &value)? != plan {
+            return Err(snekbox_core::SnekBoxError::Conflict("Phạm vi đã đổi trong lúc sao lưu. Hãy xem trước lại.".into()));
+        }
+        let mut result = execute_multi_language(&client, database, field("sourceLang"), field("targetLang"), &tables)
+            .map_err(|error| snekbox_core::SnekBoxError::Service(format!(
+                "Đa ngôn ngữ chưa hoàn tất. Dữ liệu có thể đã thay đổi. Bản sao: {}. {error}", backup.display()
+            )))?;
+        result["safetyBackup"] = json!(backup);
+        Ok(result)
+    })();
+    IpcResponse::from_result(result)
+}
+
+#[tauri::command]
+pub fn multilang_sync_config(st: State<'_, AppState>, value: Value) -> IpcResponse<Value> {
+    let site = match find_site(&st, value["site"].as_str().unwrap_or("")) {
+        Ok(site) => site,
+        Err(error) => return IpcResponse::err(error),
+    };
+    let path = PathBuf::from(&site.directory).join("config").join("app.php");
+    let settings = st.settings.read().unwrap().clone();
+    let endpoint = DatabaseClient::from_workspace(&st.paths, &settings).map(|client| client.endpoint()).ok();
+    if endpoint.as_deref() != value["endpoint"].as_str()
+        || !value["database"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&site.db_name))
+        || value["config"].as_str() != path.to_str()
+    {
+        return IpcResponse::err("Đích cấu hình đã đổi. Hãy kiểm tra lại dự án.");
+    }
+    let lang = value["targetLang"].as_str().unwrap_or("");
+    let label = value["label"].as_str().unwrap_or("");
+    IpcResponse::from_result(sync_config_app_langs(&PathBuf::from(&site.directory), lang, label).and_then(|result| {
+        if result["updated"] == true || result["alreadyExists"] == true {
+            Ok(result)
+        } else {
+            Err(snekbox_core::SnekBoxError::Validation(result["reason"].as_str().unwrap_or("Không cập nhật được config/app.php.").into()))
+        }
+    }))
 }

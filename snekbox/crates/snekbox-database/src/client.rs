@@ -11,7 +11,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -40,6 +40,17 @@ pub struct DatabaseConnectionOptions {
     pub port: u16,
     pub user: String,
     pub password: String,
+}
+
+type DatabaseTarget = (String, u16, String);
+static ACTIVE_WRITES: Mutex<BTreeSet<DatabaseTarget>> = Mutex::new(BTreeSet::new());
+
+pub struct DatabaseWriteGuard(DatabaseTarget);
+
+impl Drop for DatabaseWriteGuard {
+    fn drop(&mut self) {
+        ACTIVE_WRITES.lock().unwrap().remove(&self.0);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +345,19 @@ impl DatabaseClient {
         Self::new(connection_options(paths, settings)?)
     }
 
+    pub fn endpoint(&self) -> String {
+        format!("{}:{}", self.opts.host, self.opts.port)
+    }
+
+    pub fn begin_write(&self, name: &str) -> Result<DatabaseWriteGuard> {
+        let name = validate_db_name(name)?;
+        let key = (self.opts.host.to_ascii_lowercase(), self.opts.port, name.to_ascii_lowercase());
+        if !ACTIVE_WRITES.lock().unwrap().insert(key.clone()) {
+            return Err(SnekBoxError::Conflict(format!("Database {name} đang có thao tác ghi.")));
+        }
+        Ok(DatabaseWriteGuard(key))
+    }
+
     fn common_args(&self) -> Vec<String> {
         let host = if self.opts.host.trim().is_empty() {
             "127.0.0.1"
@@ -594,6 +618,7 @@ impl DatabaseClient {
         match mode {
             "schema" => args.extend(["--no-data".to_owned(), "--databases".to_owned()]),
             "data" => args.push("--no-create-info".to_owned()),
+            "portable" => {}
             _ => args.push("--databases".to_owned()),
         }
         args.push(validate_db_name(name)?);
@@ -674,6 +699,53 @@ impl DatabaseClient {
         self.export_database(name, destination, "both", on_progress)
     }
 
+    pub fn safety_backup(&self, name: &str, dir: &Path) -> Result<PathBuf> {
+        let name = validate_db_name(name)?;
+        let id = uuid::Uuid::new_v4().simple();
+        let destination = dir.join(format!("pre-write-{id}-{}", backup_filename(&name)?));
+        let result = self.export_database(&name, &destination, "portable", |_| {}).and_then(|(file, bytes)| {
+            let mut source = File::open(&file)?;
+            let mut first_byte = [0];
+            source.read_exact(&mut first_byte)?;
+            if source.metadata()?.len() != bytes {
+                return Err(SnekBoxError::Storage("Kích thước bản sao không khớp.".into()));
+            }
+            Ok(file)
+        });
+        result.map_err(|error| SnekBoxError::Storage(format!(
+            "Không sao lưu được {name} tại {}. Chưa ghi dữ liệu. {error}",
+            self.endpoint()
+        )))
+    }
+
+    pub fn import_existing<F>(
+        &self,
+        name: &str,
+        sql_file: &Path,
+        backup_dir: Option<&Path>,
+        on_progress: F,
+    ) -> Result<(u64, Option<PathBuf>)>
+    where
+        F: FnMut(u64, u64),
+    {
+        let _write = self.begin_write(name)?;
+        if !self.exists(name)? {
+            return Err(SnekBoxError::NotFound(format!("Không tìm thấy database {name} tại {}.", self.endpoint())));
+        }
+        let info = fs::metadata(sql_file)?;
+        if !info.is_file() || info.len() == 0 {
+            return Err(SnekBoxError::Validation("Chọn tệp SQL có nội dung.".into()));
+        }
+        let backup = backup_dir.map(|dir| self.safety_backup(name, dir)).transpose()?;
+        let bytes = self.restore(name, sql_file, on_progress).map_err(|error| {
+            let backup_note = backup.as_ref()
+                .map(|file| format!(" Bản sao trước khi ghi: {}.", file.display()))
+                .unwrap_or_default();
+            SnekBoxError::Service(format!("Nhập SQL vào {name} thất bại. Dữ liệu có thể đã thay đổi.{backup_note} {error}"))
+        })?;
+        Ok((bytes, backup))
+    }
+
     pub fn restore<F>(&self, name: &str, sql_file: &Path, mut on_progress: F) -> Result<u64>
     where
         F: FnMut(u64, u64),
@@ -734,34 +806,27 @@ impl DatabaseClient {
     {
         let valid_src = validate_db_name(source)?;
         let valid_dst = validate_db_name(target)?;
-        if valid_src == valid_dst {
+        if valid_src.eq_ignore_ascii_case(&valid_dst) {
             return Err(SnekBoxError::Validation(
                 "Database đích phải khác database nguồn.".into(),
             ));
         }
-        self.create(&valid_dst).or_else(|_| {
-            self.run_sql_text(
-                None,
-                &format!(
-                    "CREATE DATABASE IF NOT EXISTS `{}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
-                    valid_dst
-                ),
-                true,
-            )
-        })?;
+        let _write = self.begin_write(&valid_dst)?;
+        if self.exists(&valid_dst)? {
+            return Err(SnekBoxError::Conflict(format!("Database đích {valid_dst} đã tồn tại.")));
+        }
         fs::create_dir_all(tmp_dir)?;
-        let temp_sql = tmp_dir.join(format!("clone-{}-{}.sql", valid_src, Utc::now().timestamp_millis()));
-        let res = (|| -> Result<u64> {
-            let (_, bytes) = self.export_database(&valid_src, &temp_sql, "both", |b| {
-                on_progress("dump", b, 0);
-            })?;
-            self.restore(&valid_dst, &temp_sql, |b, total| {
-                on_progress("import", b, total);
-            })?;
-            Ok(bytes)
-        })();
-        let _ = fs::remove_file(&temp_sql);
-        res
+        let staging = tempfile::tempdir_in(tmp_dir)?;
+        let temp_sql = staging.path().join("clone.sql");
+        let (_, bytes) = self.export_database(&valid_src, &temp_sql, "portable", |b| on_progress("dump", b, 0))?;
+        self.create(&valid_dst)?;
+        if let Err(error) = self.restore(&valid_dst, &temp_sql, |b, total| on_progress("import", b, total)) {
+            if let Err(cleanup) = self.drop(&valid_dst, &valid_dst) {
+                return Err(SnekBoxError::Service(format!("Nhân bản lỗi: {error}. Cần kiểm tra database mới {valid_dst}: {cleanup}")));
+            }
+            return Err(error);
+        }
+        Ok(bytes)
     }
 
     fn schema_columns(&self, db_name: &str) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
@@ -838,7 +903,7 @@ impl DatabaseClient {
     fn find_text_columns(&self, db_name: &str) -> Result<Vec<(String, String)>> {
         let valid = validate_db_name(db_name)?;
         let sql = format!(
-            "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{}' AND DATA_TYPE IN ('char','varchar','tinytext','text','mediumtext','longtext')",
+            "SELECT c.TABLE_NAME, c.COLUMN_NAME FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = '{}' AND t.TABLE_TYPE = 'BASE TABLE' AND c.DATA_TYPE IN ('char','varchar','tinytext','text','mediumtext','longtext') AND c.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND c.EXTRA NOT LIKE '%STORED GENERATED%'",
             escape_sql_string(&valid)
         );
         let raw = self.run_sql_text(None, &sql, true)?;
@@ -859,87 +924,163 @@ impl DatabaseClient {
 
     pub fn preview_domain_replace(&self, name: &str, old_domain: &str, new_domain: &str) -> Result<Value> {
         let valid = validate_db_name(name)?;
-        let old_trimmed = old_domain.trim();
-        let new_trimmed = new_domain.trim();
-        if old_trimmed.is_empty() {
-            return Err(SnekBoxError::Validation(
-                "Domain cũ không được để trống.".into(),
-            ));
+        let old = old_domain.trim();
+        let new = new_domain.trim();
+        if old.is_empty() || old == new {
+            return Err(SnekBoxError::Validation("Nhập domain cũ và giá trị thay thế khác nhau.".into()));
         }
-        if old_trimmed == new_trimmed {
-            return Err(SnekBoxError::Validation(
-                "Domain mới phải khác domain cũ.".into(),
-            ));
+        if !self.exists(&valid)? {
+            return Err(SnekBoxError::NotFound(format!("Không tìm thấy database {valid}.")));
         }
-        let cols = self.find_text_columns(&valid)?;
-        let like_escaped = escape_like_pattern(old_trimmed);
+        let mut columns = self.find_text_columns(&valid)?;
+        columns.sort();
         let mut matches = Vec::new();
-        let mut total_rows = 0u64;
-        for (tbl, col) in cols {
-            let sql = format!(
-                "SELECT COUNT(*) FROM `{}`.`{}` WHERE `{}` LIKE '%{}%'",
-                valid, tbl, col, like_escaped
-            );
-            if let Ok(raw) = self.run_sql_text(None, &sql, true) {
-                let count = raw.trim().parse::<u64>().unwrap_or(0);
-                if count > 0 {
-                    total_rows += count;
-                    matches.push(json!({ "table": tbl, "column": col, "count": count }));
-                }
+        let mut total = 0u64;
+        let mut skipped_serialized = 0u64;
+        for (table, column) in columns {
+            let (target, _, matching, serialized) = domain_replace_conditions(&valid, &table, &column, old);
+            let sql = format!("SELECT COUNT(*), COALESCE(SUM({serialized}), 0) FROM {target} WHERE {matching}");
+            let raw = self.run_sql_text(None, &sql, true)
+                .map_err(|error| SnekBoxError::Service(format!("Không quét được {table}.{column}: {error}")))?;
+            let (found, skipped) = raw.trim().split_once('\t')
+                .and_then(|(found, skipped)| Some((found.parse::<u64>().ok()?, skipped.parse::<u64>().ok()?)))
+                .filter(|(found, skipped)| found >= skipped)
+                .ok_or_else(|| SnekBoxError::Service(format!("Kết quả quét {table}.{column} không hợp lệ.")))?;
+            skipped_serialized += skipped;
+            if found > 0 {
+                let count = found - skipped;
+                total += count;
+                matches.push(json!({ "table": table, "column": column, "count": count, "skippedSerialized": skipped }));
             }
         }
         Ok(json!({
             "database": valid,
-            "oldDomain": old_trimmed,
-            "newDomain": new_trimmed,
-            "totalRows": total_rows,
+            "endpoint": self.endpoint(),
+            "oldDomain": old,
+            "newDomain": new,
+            "totalRows": total,
+            "skippedSerialized": skipped_serialized,
             "matches": matches
         }))
     }
 
-    pub fn replace_domain(&self, name: &str, old_domain: &str, new_domain: &str) -> Result<Value> {
-        let valid = validate_db_name(name)?;
-        let old_trimmed = old_domain.trim();
-        let new_trimmed = new_domain.trim();
-        let preview = self.preview_domain_replace(&valid, old_trimmed, new_trimmed)?;
-        let old_esc = escape_sql_string(old_trimmed);
-        let like_esc = escape_like_pattern(old_trimmed);
-        let new_esc = escape_sql_string(new_trimmed);
-        let mut updated_tables = Vec::new();
-        let mut total_rows = 0u64;
-        if let Some(arr) = preview.get("matches").and_then(|v| v.as_array()) {
-            for item in arr {
-                let tbl = item.get("table").and_then(|v| v.as_str()).unwrap_or("");
-                let col = item.get("column").and_then(|v| v.as_str()).unwrap_or("");
-                let cnt = item.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
-                if tbl.is_empty() || col.is_empty() {
-                    continue;
-                }
-                let sql = format!(
-                    "UPDATE `{}`.`{}` SET `{}` = REPLACE(`{}`, '{}', '{}') WHERE `{}` LIKE '%{}%'",
-                    valid, tbl, col, col, old_esc, new_esc, col, like_esc
-                );
-                self.run_sql_text(None, &sql, true)?;
-                total_rows += cnt;
-                updated_tables.push(json!({ "table": tbl, "column": col, "rows": cnt }));
-            }
+    pub fn replace_domain(&self, name: &str, old_domain: &str, new_domain: &str, expected: &Value, backup_dir: &Path) -> Result<Value> {
+        let _write = self.begin_write(name)?;
+        let mut preview = self.preview_domain_replace(name, old_domain, new_domain)?;
+        if &preview != expected {
+            return Err(SnekBoxError::Conflict("Phạm vi hoặc kết nối đã thay đổi. Hãy xem trước lại.".into()));
         }
-        let updated_columns = updated_tables.len();
-        Ok(json!({
-            "database": valid,
-            "oldDomain": old_trimmed,
-            "newDomain": new_trimmed,
-            "totalRows": total_rows,
-            "matches": preview["matches"],
-            "updatedColumns": updated_columns,
-            "updated": updated_tables
-        }))
+        let matches = preview["matches"].as_array().unwrap();
+        let changes: Vec<_> = matches.iter().filter(|item| item["count"].as_u64().unwrap_or(0) > 0).collect();
+        if changes.is_empty() {
+            return Err(SnekBoxError::Validation("Không có lượt khớp có thể thay thế.".into()));
+        }
+        let backup = self.safety_backup(name, backup_dir)?;
+        if self.preview_domain_replace(name, old_domain, new_domain)? != preview {
+            return Err(SnekBoxError::Conflict("Phạm vi đã thay đổi trong lúc sao lưu. Hãy xem trước lại.".into()));
+        }
+        let old = escape_sql_string(old_domain.trim());
+        let new = escape_sql_string(new_domain.trim());
+        let mut sql = "START TRANSACTION;\n".to_string();
+        for item in &changes {
+            let (target, field, matching, serialized) = domain_replace_conditions(
+                name.trim(), item["table"].as_str().unwrap(), item["column"].as_str().unwrap(), old_domain.trim()
+            );
+            sql.push_str(&format!("UPDATE {target} SET {field} = REPLACE({field}, '{old}', '{new}') WHERE {matching} AND NOT ({serialized});\n"));
+        }
+        sql.push_str("COMMIT;");
+        let mut input = tempfile::NamedTempFile::new()?;
+        input.write_all(sql.as_bytes())?;
+        input.flush()?;
+        self.restore(name, input.path(), |_, _| {}).map_err(|error| SnekBoxError::Service(format!(
+            "Thay domain thất bại. Kiểm tra dữ liệu tại {name}. Bản sao: {}. {error}", backup.display()
+        )))?;
+        let updated_columns = changes.len();
+        preview["updatedColumns"] = json!(updated_columns);
+        preview["backupFile"] = json!(backup);
+        Ok(preview)
     }
+}
+
+fn domain_replace_conditions(database: &str, table: &str, column: &str, old: &str) -> (String, String, String, String) {
+    let quote = |name: &str| format!("`{}`", name.replace('`', "``"));
+    let target = format!("{}.{}", quote(database), quote(table));
+    let field = quote(column);
+    let matching = format!("LOCATE(BINARY '{}', BINARY {field}) > 0", escape_sql_string(old));
+    let serialized = format!("{field} REGEXP '(^|[^[:alnum:]_])(a|s|O|C|E):[0-9]+:'");
+    (target, field, matching, serialized)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_guard_rejects_in_flight_database_but_allows_other_targets() {
+        let client = |port| DatabaseClient::new(DatabaseConnectionOptions {
+            client_exe: PathBuf::new(), dump_exe: PathBuf::new(), host: "127.0.0.1".into(),
+            port, user: "root".into(), password: String::new(),
+        }).unwrap();
+        let first = client(3306);
+        let second = client(3307);
+        let guard = first.begin_write("Demo").unwrap();
+        assert!(first.begin_write("demo").is_err());
+        assert!(first.begin_write("other").is_ok());
+        assert!(second.begin_write("demo").is_ok());
+        drop(guard);
+        assert!(first.begin_write("demo").is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires an isolated MySQL or MariaDB instance"]
+    fn guarded_import_domain_replace_and_clone_on_live_database() {
+        let port = std::env::var("SNEKBOX_TEST_DB_PORT").unwrap().parse().unwrap();
+        let client = DatabaseClient::new(DatabaseConnectionOptions {
+            client_exe: std::env::var("SNEKBOX_TEST_DB_CLIENT").unwrap().into(),
+            dump_exe: std::env::var("SNEKBOX_TEST_DB_DUMP").unwrap().into(),
+            host: "127.0.0.1".into(),
+            port,
+            user: "root".into(),
+            password: String::new(),
+        }).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let source = format!("sb_{id}");
+        let target = format!("sb_{id}_copy");
+        let temp = tempfile::tempdir().unwrap();
+        let sql = temp.path().join("import.sql");
+        fs::write(&sql, "INSERT INTO pages VALUES ('https://old.test/path');").unwrap();
+        client.create(&source).unwrap();
+        let run = || {
+            client.run_sql_text(Some(&source), "CREATE TABLE pages (body TEXT); INSERT INTO pages VALUES ('https://old.test'), ('s:16:\"https://old.test\";');", true).unwrap();
+            let blocked = temp.path().join("blocked");
+            fs::write(&blocked, "regular file").unwrap();
+            assert!(client.import_existing(&source, &sql, Some(&blocked), |_, _| {}).is_err());
+            assert_eq!(client.run_sql_text(Some(&source), "SELECT COUNT(*) FROM pages", true).unwrap().trim(), "2");
+            let (_, backup) = client.import_existing(&source, &sql, Some(temp.path()), |_, _| {}).unwrap();
+            let backup = backup.unwrap();
+            client.create(&target).unwrap();
+            client.restore(&target, &backup, |_, _| {}).unwrap();
+            assert_eq!(client.run_sql_text(Some(&target), "SELECT COUNT(*) FROM pages", true).unwrap().trim(), "2");
+            assert!(client.clone_database(&source, &target, temp.path(), |_, _, _| {}).is_err());
+            client.drop(&target, &target).unwrap();
+            client.clone_database(&source, &target, temp.path(), |_, _, _| {}).unwrap();
+            assert_eq!(client.run_sql_text(Some(&target), "SELECT COUNT(*) FROM pages", true).unwrap().trim(), "3");
+
+            let preview = client.preview_domain_replace(&source, "old.test", "new.example").unwrap();
+            assert_eq!(preview["totalRows"], 2);
+            assert_eq!(preview["skippedSerialized"], 1);
+            assert!(client.replace_domain(&source, "old.test", "different.example", &preview, temp.path()).is_err());
+            client.replace_domain(&source, "old.test", "new.example", &preview, temp.path()).unwrap();
+            assert_eq!(client.run_sql_text(Some(&source), "SELECT COUNT(*) FROM pages WHERE body LIKE '%new.example%'", true).unwrap().trim(), "2");
+            assert_eq!(client.run_sql_text(Some(&source), "SELECT COUNT(*) FROM pages WHERE body LIKE 's:%old.test%'", true).unwrap().trim(), "1");
+        };
+        let result = std::panic::catch_unwind(run);
+        if client.exists(&target).unwrap_or(false) {
+            client.drop(&target, &target).unwrap();
+        }
+        client.drop(&source, &source).unwrap();
+        result.unwrap();
+    }
 
     #[cfg(windows)]
     #[tokio::test]

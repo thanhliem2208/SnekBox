@@ -453,13 +453,13 @@
     }
   }
 
-  async function openDeployConfirmModal(projectDir, ftp, opts, { previewOnly = false } = {}) {
+  async function openDeployConfirmModal({ projectDir, ftp, options, previewOnly = false }) {
     setNotice('Đang đối chiếu nội dung local, host và mốc lần deploy gần nhất…');
     const report = await snekbox.invokeData(() => window.api.deployInspectConflicts({
       projectDir,
       profileId: document.querySelector('#deploy-profile-select').value,
       ftpConfig: ftp,
-      options: opts
+      options
     }));
     setNotice('');
     if (!report?.target) return;
@@ -475,7 +475,9 @@
         { label: 'Host', value: `${report.target.protocol.toUpperCase()} ${report.target.host}:${report.target.port}` },
         { label: 'Môi trường', value: (report.target.environment || 'demo').toUpperCase() },
         { label: 'Thư mục đích', value: report.target.remoteBase },
-        { label: 'Chế độ', value: opts.zipDeploy ? 'Nén ZIP' : 'Tải từng file' },
+        { label: 'Chế độ', value: document.querySelector(`[data-quick-mode="${options.quickMode}"]`)?.textContent || options.quickMode },
+        { label: 'Loại trừ', value: options.excludePatterns.join(', ') || 'Không có mẫu loại trừ bổ sung' },
+        { label: 'Tùy chọn', value: [options.incremental && 'Chỉ phần thay đổi', options.includeVendor ? 'Có vendor' : 'Bỏ vendor', options.skipThumbsCache && 'Bỏ thumbs và cache'].filter(Boolean).join(' · ') },
         { label: 'Mốc so sánh', value: report.hasBaseline ? 'Đã có mốc cho môi trường này' : 'Chưa có mốc (lần đầu hoặc khác môi trường)' }
       ].map(row => {
         const div = snekbox.makeEl('div', 'check-row');
@@ -585,7 +587,7 @@
 
     document.querySelector('#deploy-confirm-db-note').textContent = report.writeAllowed
       ? 'Tệp cũ được sao lưu trước khi thay thế. Danh sách xác nhận có hiệu lực 10 phút.'
-      : opts.quickMode === 'database'
+      : options.quickMode === 'database'
         ? 'Dùng nút Xuất SQL để tạo bản sao cơ sở dữ liệu cục bộ.'
         : 'Chế độ xem trước. Deploy tệp hiện chỉ mở cho môi trường Demo.';
 
@@ -595,7 +597,7 @@
     );
 
     const submitBtn = document.querySelector('#deploy-confirm-submit');
-    submitBtn.disabled = !report.writeAllowed || report.scannedCount !== report.totalCount;
+    submitBtn.disabled = options.quickMode === 'database' || !report.writeAllowed || report.scannedCount !== report.totalCount;
     submitBtn.textContent = previewOnly ? 'Triển khai theo lựa chọn' : 'Xác nhận Deploy';
     const close = () => dialog.close();
     document.querySelector('#deploy-confirm-close').onclick = close;
@@ -603,6 +605,13 @@
     document.querySelector('#deploy-confirm-form').onsubmit = async event => {
       event.preventDefault();
       if (submitBtn.disabled || activePreviewId) return;
+      if (JSON.stringify(options) !== JSON.stringify(readOptions())
+        || JSON.stringify(ftp) !== JSON.stringify(readFtp())
+        || projectDir !== document.querySelector('#deploy-project-path').value) {
+        close();
+        setNotice('Lựa chọn Deploy đã đổi. Hãy kiểm tra lại danh sách tệp.', true);
+        return;
+      }
       const overwriteFiles = [];
       const skipFiles = [];
       for (const [rel, sel] of decisionSelects.entries()) {
@@ -786,7 +795,7 @@
       const ftp = readFtp();
       const opts = readOptions();
       if (projectDir && ftp.host && ftp.user) {
-        await openDeployConfirmModal(projectDir, ftp, opts, { previewOnly: true });
+        await openDeployConfirmModal({ projectDir, ftp, options: opts, previewOnly: true });
         return;
       }
       const res = await snekbox.invokeData(() => window.api.deployPreview({
@@ -850,11 +859,15 @@
     document.querySelector('#deploy-run-btn')?.addEventListener('click', async () => {
       const projectDir = document.querySelector('#deploy-project-path').value;
       const ftp = readFtp();
-      const db = readDb();
-      const opts = readOptions();
+      const options = readOptions();
+      if (options.quickMode === 'database') {
+        document.querySelector('#deploy-sync-db-btn').focus();
+        setNotice('Chọn Xuất SQL để lưu cơ sở dữ liệu cục bộ.');
+        return;
+      }
       if (!projectDir) { setNotice('Vui lòng chọn dự án cần deploy.', true); return; }
       if (!ftp.host || !ftp.user) { setNotice('Vui lòng nhập Host và User trước khi deploy.', true); return; }
-      await openDeployConfirmModal(projectDir, ftp, db, opts, { previewOnly: false });
+      await openDeployConfirmModal({ projectDir, ftp, options });
     });
     document.querySelector('#deploy-sync-db-btn')?.addEventListener('click', async () => {
       const res = await snekbox.invokeData(() => window.api.deploySyncDb({ options: readOptions() }));

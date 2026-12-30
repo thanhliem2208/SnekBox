@@ -3,6 +3,51 @@
   let scheduleDoc = null;
   let activeTab = 'list';
 
+  async function confirmRestore(id, targetMode, targetName = '') {
+    const request = { id, targetMode, targetName };
+    const preview = await snekbox.invokeData(() => window.api.backupRestorePreview(request));
+    if (!preview) return;
+    const source = preview.sourceFiles
+      ? `${preview.directory} · ${preview.sourceFiles} tệp (${preview.replacedFiles} ghi đè, ${preview.newFiles} tạo mới)`
+      : 'Không có mã nguồn';
+    const database = preview.database
+      ? `${preview.database} tại ${preview.endpoint} · ${preview.databaseExists ? 'Sao lưu trước khi nhập' : 'Tạo mới'}`
+      : 'Không có SQL';
+    const moved = preview.originalDirectory && preview.originalDirectory !== preview.directory;
+    const destinationNote = moved ? ` Thư mục trong bản sao: ${preview.originalDirectory}.` : '';
+    const configNote = targetMode === 'new' && preview.sourceFiles && !preview.database
+      ? ' Kiểm tra kết nối DB trong cấu hình dự án trước khi bật site.' : '';
+    snekbox.modal.confirmAction({
+      title: `Phục hồi ${preview.project}`,
+      description: `Mã nguồn: ${source}. DB: ${database}.${destinationNote}${configNote}`,
+      confirmLabel: 'Phục hồi vào đích này',
+      danger: true,
+      onConfirm: async () => {
+        const report = await snekbox.invokeData(() => window.api.backupRestore({ ...request, preview }));
+        if (!report) return;
+        const state = { done: 'Hoàn tất', failed: 'Lỗi', skipped: 'Bỏ qua', pending: 'Chưa chạy' };
+        const labels = { extract: 'Giải nén', source: 'Mã nguồn', database: 'Database', site: 'Đăng ký site', report: 'Lưu hồ sơ phục hồi' };
+        const rows = Object.entries(report.steps || {}).map(([key, value]) => ({ label: labels[key] || key, value: state[value] || value }));
+        const lines = [
+          report.error,
+          report.recoveryDirectory && `Hồ sơ phục hồi: ${report.recoveryDirectory}`,
+          report.safetyBackup && `Bản sao SQL trước khi ghi: ${report.safetyBackup}`,
+          report.junctionsSkipped?.length && `Liên kết thư mục cần xử lý thủ công: ${report.junctionsSkipped.map(item => item.rel).join(', ')}`,
+          report.status === 'partial' && 'Đối chiếu các bước đã chạy trong restore.json. Khôi phục tệp đã thay thế từ thư mục source của hồ sơ. Kiểm tra SQL đã nhập trước khi chạy lại.'
+        ].filter(Boolean);
+        snekbox.modal.openDetailReport({
+          title: report.ok ? 'Đã phục hồi' : 'Phục hồi chưa hoàn tất',
+          rows,
+          logText: lines.join('\n'),
+          actions: report.recoveryDirectory ? [{
+            label: 'Mở hồ sơ phục hồi',
+            action: () => snekbox.request(() => window.api.openExternalPath(report.recoveryDirectory))
+          }] : []
+        });
+      }
+    });
+  }
+
   function formatDateTime(iso) {
     if (!iso) return '—';
     const ts = Date.parse(iso);
@@ -159,22 +204,14 @@
       const actCell = snekbox.makeEl('td', 'data-table__cell data-table__cell--actions');
       const restoreBtn = snekbox.button('Phục hồi', () => {
         snekbox.dropdown.openForButton(restoreBtn, [
-          { label: `Ghi đè về ${bk.project}`, action: () => {
-            snekbox.modal.confirmAction({
-              title: `Phục hồi ${bk.project}`,
-              description: 'Sẽ tự backup DB hiện tại trước khi ghi đè. Tiếp tục?',
-              confirmLabel: 'Phục hồi',
-              danger: true,
-              onConfirm: () => snekbox.mutate(() => window.api.backupRestore({ id: bk.id, targetMode: 'original', backupBeforeOverwrite: true }), `Đã phục hồi ${bk.project}.`)
-            });
-          } },
+          { label: `Phục hồi về ${bk.project}`, action: () => confirmRestore(bk.id, 'original') },
           { label: 'Phục hồi thành dự án mới…', action: () => {
             snekbox.modal.promptText({
               title: 'Phục hồi thành dự án mới',
               label: 'Tên dự án mới',
               defaultValue: `${bk.project}-restore`,
               confirmLabel: 'Phục hồi',
-              onSubmit: name => snekbox.mutate(() => window.api.backupRestore({ id: bk.id, targetMode: 'new', targetName: name }), `Đã phục hồi thành ${name}.`)
+              onSubmit: name => confirmRestore(bk.id, 'new', name)
             });
           } }
         ]);

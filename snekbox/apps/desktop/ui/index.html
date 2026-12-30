@@ -1562,35 +1562,13 @@
           <span class="status" id="ml-scan-source-badge">Chưa quét</span>
         </div>
         <div class="page-header__actions">
-          <button class="button button--quiet button--compact" id="ml-toggle-conn" type="button">Kết nối</button>
           <button class="button button--quiet button--compact" id="ml-reload-dbs" type="button" title="Tải lại danh sách CSDL">↻</button>
           <button class="button button--compact" id="ml-rescan" type="button">Quét</button>
-          <button class="button button--primary button--compact" id="ml-execute" type="button">Thực thi</button>
+          <button class="button button--primary button--compact" id="ml-execute" type="button" disabled>Thực thi</button>
         </div>
       </header>
 
       <p class="notice" id="ml-notice" role="status" hidden></p>
-
-      <section class="panel ml-conn-panel" id="ml-conn-settings" aria-label="Cấu hình kết nối CSDL" hidden>
-        <div class="multilang-conn-grid">
-          <label class="form-field" for="ml-host">
-            <span class="form-field__label">Host</span>
-            <input class="field field--compact" id="ml-host" type="text" value="127.0.0.1" placeholder="127.0.0.1">
-          </label>
-          <label class="form-field" for="ml-port">
-            <span class="form-field__label">Port</span>
-            <input class="field field--compact" id="ml-port" type="number" min="1" max="65535" value="3306">
-          </label>
-          <label class="form-field" for="ml-user">
-            <span class="form-field__label">User</span>
-            <input class="field field--compact" id="ml-user" type="text" value="root" placeholder="root">
-          </label>
-          <label class="form-field" for="ml-password">
-            <span class="form-field__label">Password</span>
-            <input class="field field--compact" id="ml-password" type="password" value="" placeholder="Để trống nếu không có">
-          </label>
-        </div>
-      </section>
 
       <div class="ml-top-grid">
         <section class="panel panel--overflow set-card" aria-labelledby="ml-conn-title">
@@ -1598,6 +1576,7 @@
             <h2 class="set-card__title" id="ml-conn-title">Nguồn dữ liệu</h2>
           </header>
           <div class="set-card__body set-fields">
+            <p class="notice" id="ml-endpoint">Kết nối workspace</p>
             <div class="ml-db-row">
               <div class="db-combobox" id="ml-db-combobox">
                 <div class="form-field">
@@ -1686,6 +1665,7 @@
         </header>
         <div class="set-card__body">
           <div class="exec-log" id="ml-result-log"></div>
+          <button class="button button--compact" id="ml-retry-config" type="button" hidden>Thử lại cập nhật cấu hình</button>
         </div>
       </section>
     </section>
@@ -2342,6 +2322,10 @@
       </header>
       <div class="panel-body">
         <div class="check-list" id="db-restore-meta"></div>
+        <label class="form-field" for="db-restore-target">
+          <span class="form-field__label">Database đích</span>
+          <select class="field" id="db-restore-target" required></select>
+        </label>
         <p class="notice notice--error">Cảnh báo: Dữ liệu hiện có trong database đích có thể bị ghi đè khi nạp file SQL.</p>
         <label class="check-item" for="db-restore-backup-first">
           <input class="check-item__input" id="db-restore-backup-first" type="checkbox" checked>
@@ -2350,7 +2334,7 @@
       </div>
       <footer class="modal__actions">
         <button class="button button--quiet" id="db-restore-abort" type="button">Hủy</button>
-        <button class="button button--danger" type="submit">Xác nhận Import</button>
+        <button class="button button--danger" id="db-restore-submit" type="submit" disabled>Xác nhận Import</button>
       </footer>
     </form>
   </dialog>
@@ -2547,6 +2531,7 @@
         <pre class="log-viewer job-log-viewer" id="job-detail-log"></pre>
       </div>
       <footer class="modal__actions">
+        <div class="modal__actions" id="job-detail-actions"></div>
         <button class="button button--primary" id="job-detail-ok" type="button">Đóng</button>
       </footer>
     </div>

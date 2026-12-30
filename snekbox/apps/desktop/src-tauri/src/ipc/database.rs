@@ -66,7 +66,7 @@ pub async fn recreate_database(st: State<'_, AppState>, name: String) -> Result<
         Ok(c) => c,
         Err(e) => return Ok(IpcResponse::err(e)),
     };
-    Ok(IpcResponse::from_result(client.recreate(&name).map(|s| s.trim().to_string())))
+    Ok(IpcResponse::from_result(client.begin_write(&name).and_then(|_write| client.recreate(&name)).map(|s| s.trim().to_string())))
 }
 
 #[tauri::command]
@@ -79,7 +79,7 @@ pub async fn drop_database(
         Ok(c) => c,
         Err(e) => return Ok(IpcResponse::err(e)),
     };
-    Ok(IpcResponse::from_result(client.drop(&name, &confirmation).map(|s| s.trim().to_string())))
+    Ok(IpcResponse::from_result(client.begin_write(&name).and_then(|_write| client.drop(&name, &confirmation)).map(|s| s.trim().to_string())))
 }
 
 #[tauri::command]
@@ -190,7 +190,9 @@ pub async fn query_database(
         Err(e) => return Ok(IpcResponse::err(e)),
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
-        client.execute_query(&name, &sql, allow_write.unwrap_or(false), 200)
+        let write = allow_write.unwrap_or(false);
+        let _guard = write.then(|| client.begin_write(&name)).transpose()?;
+        client.execute_query(&name, &sql, write, 200)
     }).await.map_err(|error| error.to_string())?;
     Ok(IpcResponse::from_result(result))
 }
@@ -228,47 +230,25 @@ pub async fn replace_domain_execute(
     name: String,
     old_domain: String,
     new_domain: String,
-    backup_first: Option<bool>,
+    preview: Value,
 ) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
         Err(e) => return Ok(IpcResponse::err(e)),
     };
-    let mut safety_file = String::new();
-    if backup_first.unwrap_or(true) {
-        if let Ok(fname) = backup_filename(&name) {
-            let dest = st.paths.backup_database_dir().join(format!("pre-replace-{}", fname));
-            if let Ok((p, _)) = client.backup(&name, &dest, |_| {}) {
-                safety_file = p.display().to_string();
-            }
-        }
-    }
-    match client.replace_domain(&name, &old_domain, &new_domain) {
-        Ok(mut res) => {
-            if let Some(obj) = res.as_object_mut() {
-                obj.insert("backupFile".into(), Value::String(safety_file));
-            }
-            append_db_history(
-                &st.paths.db_history_file(),
-                "replace_domain",
-                &name,
-                "",
-                0,
-                "ok",
-                &format!("{} → {}", old_domain, new_domain),
-            );
-            let _ = append_activity(
-                &st.paths.activity_file(),
-                "database",
-                "Đổi tên miền DB",
-                &name,
-                "ok",
-                &format!("{} → {}", old_domain, new_domain),
-            );
-            Ok(IpcResponse::ok(res))
-        }
-        Err(e) => Ok(IpcResponse::err(e.to_string())),
-    }
+    let backup_dir = st.paths.backup_database_dir();
+    let history_path = st.paths.db_history_file();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let result = client.replace_domain(&name, &old_domain, &new_domain, &preview, &backup_dir);
+        append_db_history(
+            &history_path, "replace_domain", &name,
+            result.as_ref().ok().and_then(|report| report["backupFile"].as_str()).unwrap_or(""),
+            0, if result.is_ok() { "ok" } else { "failed" },
+            &result.as_ref().err().map(ToString::to_string).unwrap_or_default(),
+        );
+        result
+    }).await.map_err(|error| error.to_string())?;
+    Ok(IpcResponse::from_result(result))
 }
 
 #[tauri::command]
@@ -332,13 +312,14 @@ pub async fn restore_database(
     };
     let path = PathBuf::from(file.to_string());
     let app_clone = app.clone();
-    match client.restore(&name, &path, |bytes, total| {
+    let backup_dir = st.paths.backup_database_dir();
+    match client.import_existing(&name, &path, Some(&backup_dir), |bytes, total| {
         let _ = app_clone.emit(
             "database-progress",
             json!({ "operation": "restore", "bytes": bytes, "total": total }),
         );
     }) {
-        Ok(_) => {
+        Ok((_, backup)) => {
             let _ = append_activity(
                 &st.paths.activity_file(),
                 "database",
@@ -347,7 +328,7 @@ pub async fn restore_database(
                 "ok",
                 "",
             );
-            Ok(IpcResponse::ok(Some(json!({ "name": name }))))
+            Ok(IpcResponse::ok(Some(json!({ "name": name, "safetyBackup": backup }))))
         }
         Err(e) => Ok(IpcResponse::err(e.to_string())),
     }
@@ -360,62 +341,48 @@ pub async fn restore_database_file(
     name: String,
     file_path: String,
     backup_first: Option<bool>,
+    endpoint: Option<String>,
 ) -> Result<IpcResponse<Value>, String> {
     let client = match require_db_client(&st).await {
         Ok(c) => c,
         Err(e) => return Ok(IpcResponse::err(e)),
     };
+    if endpoint.as_deref().is_some_and(|expected| expected != client.endpoint()) {
+        return Ok(IpcResponse::err("Kết nối database đã đổi. Hãy xác nhận lại đích."));
+    }
     let sql_file = match validate_sql_file(&file_path) {
         Ok(f) => f,
         Err(e) => return Ok(IpcResponse::err(e.to_string())),
     };
-    let mut safety_file = String::new();
-    if backup_first.unwrap_or(false) && client.exists(&name).unwrap_or(false) {
-        if let Ok(fname) = backup_filename(&name) {
-            let dest = st.paths.backup_database_dir().join(format!("pre-restore-{}", fname));
-            if let Ok((p, _)) = client.backup(&name, &dest, |_| {}) {
-                safety_file = p.display().to_string();
+    let backup_dir = st.paths.backup_database_dir();
+    let history_path = st.paths.db_history_file();
+    let activity_path = st.paths.activity_file();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let imported = client.import_existing(
+            &name, &sql_file, backup_first.unwrap_or(true).then_some(backup_dir.as_path()),
+            |bytes, total| {
+                let _ = app.emit("database-progress", json!({ "operation": "restore", "bytes": bytes, "total": total }));
+            },
+        );
+        match imported {
+            Ok((bytes, safety_file)) => {
+                let display = safety_file.as_ref().map(|file| file.display().to_string()).unwrap_or_default();
+                append_db_history(&history_path, "restore", &name, &file_path, bytes, "ok", &display);
+                let _ = append_activity(&activity_path, "database", "Phục hồi DB", &name, "ok", "");
+                Ok(json!({
+                    "name": name,
+                    "file": sql_file.file_name().and_then(|file| file.to_str()).unwrap_or_default(),
+                    "bytes": bytes,
+                    "safetyBackup": display
+                }))
+            }
+            Err(error) => {
+                append_db_history(&history_path, "restore", &name, &file_path, 0, "failed", &error.to_string());
+                Err(error)
             }
         }
-    }
-    let app_clone = app.clone();
-    match client.restore(&name, &sql_file, |bytes, total| {
-        let _ = app_clone.emit(
-            "database-progress",
-            json!({ "operation": "restore", "bytes": bytes, "total": total }),
-        );
-    }) {
-        Ok(bytes) => {
-            let fname = sql_file
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            append_db_history(
-                &st.paths.db_history_file(),
-                "restore",
-                &name,
-                &file_path,
-                bytes,
-                "ok",
-                "",
-            );
-            let _ = append_activity(
-                &st.paths.activity_file(),
-                "database",
-                "Phục hồi DB",
-                &name,
-                "ok",
-                "",
-            );
-            Ok(IpcResponse::ok(json!({
-                "name": name,
-                "file": fname,
-                "bytes": bytes,
-                "safetyBackup": safety_file
-            })))
-        }
-        Err(e) => Ok(IpcResponse::err(e.to_string())),
-    }
+    }).await.map_err(|error| error.to_string())?;
+    Ok(IpcResponse::from_result(result))
 }
 
 #[tauri::command]

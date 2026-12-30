@@ -88,7 +88,7 @@
       input.select();
     },
 
-    openDetailReport({ title, rows = [], logText = '' }) {
+    openDetailReport({ title, rows = [], logText = '', actions = [] }) {
       const dialog = document.querySelector('#job-detail-dialog');
       if (!dialog) return;
       document.querySelector('#job-detail-title').textContent = title || 'Chi tiết';
@@ -107,6 +107,7 @@
       const close = () => dialog.close();
       document.querySelector('#job-detail-close').onclick = close;
       document.querySelector('#job-detail-ok').onclick = close;
+      document.querySelector('#job-detail-actions').replaceChildren(...actions.map(item => snekbox.button(item.label, item.action)));
       dialog.showModal();
     }
   };

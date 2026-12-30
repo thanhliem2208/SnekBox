@@ -2,7 +2,7 @@ pub mod multilang;
 pub mod nasani;
 
 pub use multilang::{
-    detect_table_language_columns, execute_multi_language, list_databases, parse_sql_schema,
+    detect_table_language_columns, execute_multi_language, list_databases, parse_sql_schema, preview_multi_language,
     scan_language_fields, suggest_database, sync_config_app_langs, validate_connection,
     validate_lang_key,
 };

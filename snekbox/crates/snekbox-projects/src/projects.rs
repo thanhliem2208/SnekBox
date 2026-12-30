@@ -277,6 +277,9 @@ pub fn clone_project(
     if dest_dir.exists() {
         return Err(SnekBoxError::Conflict("Thư mục dự án đích đã tồn tại.".into()));
     }
+    if clone_db && !source.db_name.is_empty() && db_client.is_none() {
+        return Err(SnekBoxError::Service("Hãy khởi động database trước khi nhân bản dự án.".into()));
+    }
     copy_folder(
         Path::new(&source.directory),
         &dest_dir,
@@ -289,7 +292,7 @@ pub fn clone_project(
             let base_db = compute_db_name(&parent_clean, &folder);
             let mut candidate = base_db.clone();
             let mut idx = 2u32;
-            while client.exists(&candidate).unwrap_or(false) && idx < 100 {
+            while client.exists(&candidate)? && idx < 100 {
                 candidate = format!("{}_{}", base_db, idx);
                 idx += 1;
             }

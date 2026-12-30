@@ -1,0 +1,95 @@
+name: Build and test SnekBox
+
+on:
+  push:
+    branches:
+      - main
+      - 'codex/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: snekbox
+
+      - name: Install dashboard dependencies
+        run: npm --prefix snekbox/apps/desktop/dashboard ci
+
+      - name: Test JavaScript and Rust
+        run: |
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:rust
+
+      - name: Build Desktop and CLI
+        run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snekbox-windows
+          path: |
+            snekbox/target/release/snekbox-desktop.exe
+            snekbox/target/release/snekbox.exe
+          if-no-files-found: error
+
+  database:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: mysql:8.4
+            admin: mysqladmin
+            client: mysql
+            dump: mysqldump
+          - image: mariadb:11.4
+            admin: mariadb-admin
+            client: mariadb
+            dump: mariadb-dump
+    services:
+      sql:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: 'yes'
+        options: >-
+          --health-cmd="${{ matrix.admin }} --host=127.0.0.1 --user=root ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: snekbox
+
+      - name: Test import, domain replacement and cloning on an isolated database
+        env:
+          DB_CONTAINER: ${{ job.services.sql.id }}
+          DB_CLIENT: ${{ matrix.client }}
+          DB_DUMP: ${{ matrix.dump }}
+          SNEKBOX_TEST_DB_PORT: '3306'
+        run: |
+          export SNEKBOX_TEST_DB_CLIENT="$RUNNER_TEMP/snekbox-db-client"
+          export SNEKBOX_TEST_DB_DUMP="$RUNNER_TEMP/snekbox-db-dump"
+          printf '#!/usr/bin/env bash\nexec docker exec -i "%s" "%s" "$@"\n' "$DB_CONTAINER" "$DB_CLIENT" > "$SNEKBOX_TEST_DB_CLIENT"
+          printf '#!/usr/bin/env bash\nexec docker exec -i "%s" "%s" "$@"\n' "$DB_CONTAINER" "$DB_DUMP" > "$SNEKBOX_TEST_DB_DUMP"
+          chmod +x "$SNEKBOX_TEST_DB_CLIENT" "$SNEKBOX_TEST_DB_DUMP"
+          cargo test --manifest-path snekbox/Cargo.toml -p snekbox-database guarded_import_domain_replace_and_clone_on_live_database -- --ignored

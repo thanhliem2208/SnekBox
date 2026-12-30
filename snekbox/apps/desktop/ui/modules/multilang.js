@@ -13,15 +13,36 @@
     { key: 'th', label: 'th' }
   ];
 
-  function mlConnConfig() {
+  let liveScan = null;
+  let scanRevision = 0;
+  let pendingPlan = null;
+  let configRetry = null;
+  let busy = false;
+
+  function selection() {
     return {
-      host: document.querySelector('#ml-host')?.value.trim() || '127.0.0.1',
-      port: Number(document.querySelector('#ml-port')?.value) || 3306,
-      user: document.querySelector('#ml-user')?.value.trim() || 'root',
-      password: document.querySelector('#ml-password')?.value || ''
+      endpoint: liveScan?.endpoint,
+      database: document.querySelector('#ml-db-input').value.trim(),
+      sourceLang: mlSourceLang(),
+      targetLang: mlTargetLang(),
+      site: document.querySelector('#ml-site-select').value,
+      selectedTables: [...mlSelected].sort()
     };
   }
 
+  function syncExecute() {
+    document.querySelector('#ml-execute').disabled = busy || !liveScan || !mlSelected.size || !mlTargetLang();
+  }
+
+  function invalidateScan() {
+    scanRevision++;
+    pendingPlan = null;
+    liveScan = null;
+    mlTables = [];
+    mlSelected.clear();
+    renderTables();
+    syncExecute();
+  }
   function mlSourceLang() {
     return (mlSourceCustom ? document.querySelector('#ml-source-input')?.value : document.querySelector('#ml-source-select')?.value)?.trim().toLowerCase() || 'vi';
   }
@@ -53,6 +74,7 @@
       btn.addEventListener('click', () => {
         document.querySelector('#ml-db-input').value = db;
         menu.hidden = true;
+        invalidateScan();
       });
       return btn;
     }));
@@ -76,6 +98,7 @@
         document.querySelector('#ml-target-input').value = p.key;
         syncChipActive();
         renderPreview();
+        syncExecute();
       });
       return btn;
     }));
@@ -98,6 +121,7 @@
     const wrapEl = document.querySelector('#ml-tables-wrap');
     if (!body) return;
     if (count) count.textContent = `${mlSelected.size}/${mlTables.length}`;
+        syncExecute();
     const hasTables = mlTables.length > 0;
     if (emptyEl) emptyEl.hidden = hasTables;
     if (wrapEl) wrapEl.hidden = !hasTables;
@@ -129,12 +153,13 @@
   }
 
   async function loadDbs() {
-    const res = await window.api.multilangDatabases(mlConnConfig()).catch(err => ({ ok: false, error: err.message }));
+    const res = await window.api.multilangDatabases().catch(err => ({ ok: false, error: err.message }));
     if (!res?.ok) {
       setNotice(res?.error || 'Không tải được danh sách CSDL.', true);
       return;
     }
     mlDatabases = res.data?.databases || [];
+    document.querySelector('#ml-endpoint').textContent = `Workspace · ${res.data?.endpoint || 'Chưa kết nối'}`;
     renderDbMenu('');
     const input = document.querySelector('#ml-db-input');
     if (input && !input.value && res.data?.suggested) {
@@ -143,17 +168,26 @@
   }
 
   async function scan() {
-    const db = document.querySelector('#ml-db-input')?.value.trim() || '';
-    if (!db) { setNotice('Vui lòng chọn tên CSDL.', true); return; }
-    setNotice('Đang quét cấu trúc bảng…', false);
-    const res = await window.api.multilangScan({ conn: mlConnConfig(), database: db, sourceLang: mlSourceLang() }).catch(err => ({ ok: false, error: err.message }));
+    invalidateScan();
+    const revision = scanRevision;
+    const { database, sourceLang } = selection();
+    if (!database) { setNotice('Chọn cơ sở dữ liệu để quét.', true); return; }
+    setNotice('Đang quét cấu trúc bảng…');
+    const res = await window.api.multilangScan({ database, sourceLang });
+    if (revision !== scanRevision) return;
     if (!res?.ok) { setNotice(res?.error || 'Quét thất bại.', true); return; }
-    mlTables = res.data?.tables || [];
-    mlSelected = new Set(mlTables.map(t => t.table));
+    const data = res.data;
+    mlTables = data.tables || [];
+    if (data.source === 'database' && data.endpoint && !data.warning) {
+      liveScan = { database, sourceLang, endpoint: data.endpoint };
+      mlSelected = new Set(mlTables.map(item => item.table));
+    }
+    document.querySelector('#ml-endpoint').textContent = `Workspace · ${data.endpoint || 'Chưa kết nối'}`;
     const badge = document.querySelector('#ml-scan-source-badge');
-    if (badge) badge.textContent = res.data?.source || 'live';
-    setNotice(`Đã phát hiện ${mlTables.length} bảng đa ngôn ngữ trên ${db}.`, false);
+    if (badge) badge.textContent = liveScan ? 'Database' : 'Tham khảo';
+    setNotice(data.warning || `Đã phát hiện ${mlTables.length} bảng trên ${database}.`, !liveScan);
     renderTables();
+    syncExecute();
   }
 
   function populateSites() {
@@ -163,7 +197,7 @@
     const sites = snekbox.state.current?.sites || [];
     sel.replaceChildren(
       Object.assign(snekbox.makeEl('option', 'field__option', '-- Không đồng bộ --'), { value: '' }),
-      ...sites.map(s => Object.assign(snekbox.makeEl('option', 'field__option', `${s.name} (${s.directory})`), { value: s.directory }))
+      ...sites.map(s => Object.assign(snekbox.makeEl('option', 'field__option', `${s.name} (${s.directory})`), { value: s.name }))
     );
     if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
   }
@@ -177,10 +211,6 @@
   }
 
   function init() {
-    document.querySelector('#ml-toggle-conn')?.addEventListener('click', () => {
-      const box = document.querySelector('#ml-conn-settings');
-      if (box) box.hidden = !box.hidden;
-    });
     document.querySelector('#ml-reload-dbs')?.addEventListener('click', loadDbs);
     document.querySelector('#ml-scan-btn')?.addEventListener('click', scan);
     document.querySelector('#ml-rescan')?.addEventListener('click', scan);
@@ -190,6 +220,7 @@
       if (!menu.hidden) renderDbMenu(document.querySelector('#ml-db-input').value);
     });
     document.querySelector('#ml-db-input')?.addEventListener('input', e => {
+      invalidateScan();
       renderDbMenu(e.target.value);
       document.querySelector('#ml-db-menu').hidden = false;
     });
@@ -197,11 +228,13 @@
       mlSourceCustom = !mlSourceCustom;
       document.querySelector('#ml-source-select').hidden = mlSourceCustom;
       document.querySelector('#ml-source-input').hidden = !mlSourceCustom;
+      invalidateScan();
       document.querySelector('#ml-source-mode-toggle').textContent = mlSourceCustom ? 'Chọn sẵn' : 'Tự nhập';
       renderPreview();
     });
-    document.querySelector('#ml-source-select')?.addEventListener('change', renderPreview);
-    document.querySelector('#ml-source-input')?.addEventListener('input', renderPreview);
+    for (const [selector, event] of [['#ml-source-select', 'change'], ['#ml-source-input', 'input']]) {
+      document.querySelector(selector)?.addEventListener(event, () => { invalidateScan(); renderPreview(); });
+    }
     document.querySelector('#ml-target-input')?.addEventListener('input', () => {
       syncChipActive();
       renderPreview();
@@ -213,43 +246,96 @@
         menu.hidden = true;
       }
     });
-    document.querySelector('#ml-select-all')?.addEventListener('click', () => { mlSelected = new Set(mlTables.map(t => t.table)); renderTables(); });
-    document.querySelector('#ml-deselect-all')?.addEventListener('click', () => { mlSelected.clear(); renderTables(); });
+    document.querySelector('#ml-target-input')?.addEventListener('input', syncExecute);
+    document.querySelector('#ml-select-all')?.addEventListener('click', () => {
+      if (liveScan) mlSelected = new Set(mlTables.map(item => item.table));
+      renderTables();
+      syncExecute();
+    });
+    document.querySelector('#ml-deselect-all')?.addEventListener('click', () => {
+      mlSelected.clear();
+      renderTables();
+      syncExecute();
+    });
 
-    document.querySelector('#ml-execute')?.addEventListener('click', () => {
-      const db = document.querySelector('#ml-db-input').value.trim();
-      const targetLang = mlTargetLang();
-      if (!db || !targetLang || !mlSelected.size) {
-        setNotice('Chọn CSDL, mã ngôn ngữ đích và ít nhất 1 bảng.', true);
+    const dialog = document.querySelector('#ml-confirm-dialog');
+    const retry = document.querySelector('#ml-retry-config');
+    const status = document.querySelector('#ml-result-summary');
+    let dbSummary = '';
+    async function syncConfig() {
+      if (!configRetry || retry.disabled) return;
+      retry.disabled = true;
+      try {
+        const response = await window.api.multilangSyncConfig(configRetry);
+        if (!response?.ok) {
+          status.textContent = `${dbSummary} · Lỗi cấu hình`;
+          setNotice(response?.error || 'Không đồng bộ được cấu hình.', true);
+          retry.hidden = false;
+          return;
+        }
+        status.textContent = `${dbSummary} · ${response.data?.updated ? 'Đã cập nhật cấu hình' : response.data?.reason || 'Cấu hình đã có ngôn ngữ'}`;
+        configRetry = null;
+        retry.hidden = true;
+        setNotice();
+      } finally {
+        retry.disabled = false;
+      }
+    }
+    retry?.addEventListener('click', syncConfig);
+
+    document.querySelector('#ml-execute')?.addEventListener('click', async () => {
+      if (!liveScan || busy) return;
+      const inputs = selection();
+      if (inputs.database !== liveScan.database || inputs.sourceLang !== liveScan.sourceLang) {
+        invalidateScan();
         return;
       }
-      document.querySelector('#ml-confirm-desc').textContent = `Tạo ngôn ngữ "${targetLang}" từ "${mlSourceLang()}" trên ${mlSelected.size} bảng của CSDL "${db}".`;
-      document.querySelector('#ml-confirm-dialog').showModal();
+      busy = true;
+      syncExecute();
+      try {
+        const plan = await snekbox.invokeData(() => window.api.multilangPreview(inputs));
+        if (!plan || JSON.stringify(inputs) !== JSON.stringify(selection())) return;
+        pendingPlan = { inputs, plan };
+        const details = plan.details.map(item => `${item.table} (${item.columns ? `+${item.columns} cột` : item.rows ? `+${item.rows} dòng` : 'bỏ qua'})`);
+        document.querySelector('#ml-confirm-desc').textContent =
+          `${plan.database} tại ${plan.endpoint} · ${plan.sourceLang} → ${plan.targetLang}. ${details.join(', ')}. ${plan.config || 'Giữ nguyên cấu hình dự án.'}`;
+        dialog.showModal();
+      } finally {
+        busy = false;
+        syncExecute();
+      }
     });
-    document.querySelector('#ml-confirm-cancel')?.addEventListener('click', () => document.querySelector('#ml-confirm-dialog').close());
-    document.querySelector('#ml-confirm-abort')?.addEventListener('click', () => document.querySelector('#ml-confirm-dialog').close());
+    document.querySelector('#ml-confirm-cancel')?.addEventListener('click', () => dialog.close());
+    document.querySelector('#ml-confirm-abort')?.addEventListener('click', () => dialog.close());
     document.querySelector('#ml-confirm-form')?.addEventListener('submit', async event => {
       event.preventDefault();
-      document.querySelector('#ml-confirm-dialog').close();
-      const db = document.querySelector('#ml-db-input').value.trim();
-      const targetLang = mlTargetLang();
-      const res = await snekbox.invokeData(() => window.api.multilangExecute({
-        conn: mlConnConfig(),
-        database: db,
-        sourceLang: mlSourceLang(),
-        targetLang,
-        selectedTables: [...mlSelected]
-      }));
-      if (!res) return;
-      const panel = document.querySelector('#ml-result-panel');
-      panel.hidden = false;
-      document.querySelector('#ml-result-summary').textContent = `+${res.columnsCreated || 0} cột`;
-      document.querySelector('#ml-result-log').textContent = (res.logs || []).join('\n') || `Đã hoàn tất tạo ngôn ngữ ${targetLang}.`;
-      const siteDir = document.querySelector('#ml-site-select').value;
-      if (siteDir) {
-        await window.api.multilangSyncConfig({ directory: siteDir, targetLang });
+      dialog.close();
+      if (!pendingPlan || busy) return;
+      const { inputs, plan } = pendingPlan;
+      pendingPlan = null;
+      if (JSON.stringify(inputs) !== JSON.stringify(selection())) return;
+      invalidateScan();
+      busy = true;
+      configRetry = null;
+      retry.hidden = true;
+      document.querySelector('#ml-result-panel').hidden = true;
+      try {
+        const result = await snekbox.invokeData(() => window.api.multilangExecute({ ...inputs, preview: plan }));
+        if (!result) return;
+        document.querySelector('#ml-result-panel').hidden = false;
+        dbSummary = `${result.tablesProcessed || 0} bảng · +${result.columnsCreated || 0} cột · +${result.rowsUpdated || 0} dòng`;
+        status.textContent = dbSummary;
+        document.querySelector('#ml-result-log').textContent = [
+          ...(result.logs || []), result.safetyBackup && `Bản sao trước khi ghi: ${result.safetyBackup}`
+        ].filter(Boolean).join('\n');
+        if (plan.site) {
+          configRetry = { ...inputs, config: plan.config };
+          await syncConfig();
+        }
+      } finally {
+        busy = false;
+        syncExecute();
       }
-      snekbox.toast(`Hoàn tất đa ngôn ngữ ${targetLang} trên ${db}.`, 'success');
     });
   }
 

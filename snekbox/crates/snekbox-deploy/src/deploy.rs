@@ -1048,7 +1048,8 @@ pub async fn inspect_remote_changes(
         "scannedCount": items.len(),
         "totalCount": items.len(),
         "summary": {"upload": upload, "requiresDecision": decisions, "sameAsRemote": same, "blocked": blocked},
-        "writeAllowed": target.environment == "demo" && options["quickMode"] != "database",
+        "writeAllowed": target.environment == "demo"
+            && matches!(options["quickMode"].as_str(), Some("changed" | "full" | "assets" | "upload" | "templates" | "config")),
         "items": items
     });
     if report["writeAllowed"] == true {

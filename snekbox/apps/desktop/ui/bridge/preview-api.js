@@ -155,6 +155,23 @@
     databaseExists: name => databases.some(item => item.name === name),
     databaseHistory: () => [],
     backupList: () => backups,
+    backupRestorePreview: ({ id, targetMode, targetName }) => {
+      const backup = backups.find(item => item.id === id);
+      if (!backup) throw new Error('Không tìm thấy bản sao lưu mẫu.');
+      const site = sites.find(item => item.name === backup.project);
+      const original = targetMode === 'original';
+      const project = original ? site.name : targetName;
+      return {
+        id, project, directory: original ? site.directory : `C:/SnekBox/www/${project}`,
+        originalDirectory: site.directory, sourceFiles: 18, replacedFiles: original ? 12 : 0,
+        newFiles: original ? 6 : 18, database: original ? site.dbName : `${project}_restored`,
+        databaseExists: original, endpoint: '127.0.0.1:3306'
+      };
+    },
+    replaceDomainPreview: (database, oldDomain, newDomain) => ({
+      database, endpoint: '127.0.0.1:3306', oldDomain, newDomain, totalRows: 0,
+      skippedSerialized: 0, matches: []
+    }),
     backupScheduleGet: () => ({ items: [{ project: 'demo-shop', type: 'full', enabled: true, intervalHours: 24, retention: 10, lastSuccessAt: ago(30), nextRunAt: new Date(Date.now() + 3600000).toISOString() }], needsProjectSelection: false }),
     logs: (id, count = 100) => (serviceLogs.get(id) || []).slice(-count),
     logsSince: (id, cursor, count) => {
@@ -198,7 +215,11 @@
     termClose: () => true,
     assistantConfigGet: () => ({ provider: 'openai', model: 'preview', apiKey: '', enabled: false }),
     assistantChat: () => ({ message: 'Đây là bản xem trước giao diện. Bạn có thể chỉnh bố cục, màu sắc và nội dung; AI thật chưa được kết nối.' }),
-    multilangDatabases: () => databases.map(item => item.name),
+    multilangDatabases: () => ({ databases: databases.map(item => item.name), endpoint: '127.0.0.1:3306' }),
+    multilangScan: ({ database, sourceLang }) => ({
+      database, sourceLang, endpoint: '127.0.0.1:3306', source: 'sql_fallback',
+      warning: 'Đây là dữ liệu mẫu. Mở SnekBox Desktop để quét và ghi vào DB thật.', tables: []
+    }),
     nasaniReportsList: () => [],
     nasaniBatchStatus: () => ({ running: false, items: [] }),
     workspaceInfo: () => ({ root: 'C:/SnekBox', layout: 'v2', writable: true, detectedV1: false, hybridConflict: false }),

@@ -441,6 +441,12 @@ where
         return Err(SnekBoxError::Conflict("Thư mục dự án đã tồn tại.".into()));
     }
     let prepared = base_dir.join(format!(".scaffold-{}", uuid::Uuid::new_v4()));
+    if db_mode == "clone" && clone_from_db.trim().eq_ignore_ascii_case(db_name.trim()) {
+        return Err(SnekBoxError::Conflict("Database nguồn và đích phải khác nhau.".into()));
+    }
+    if db_mode == "clone" && clone_from_db.trim().is_empty() {
+        return Err(SnekBoxError::Validation("Chưa chọn database nguồn.".into()));
+    }
     if !source_path.is_empty() && !matches!(source_type, "zip" | "git") {
         let source = Path::new(source_path).canonicalize()?;
         if base_dir.canonicalize()?.starts_with(&source)
@@ -513,20 +519,21 @@ where
             let client = db_client.ok_or_else(|| {
                 SnekBoxError::Service("Máy chủ database chưa chạy để tạo database.".into())
             })?;
-            if overwrite_db || overwrite {
-                client.recreate(db_name)?;
+            if db_mode == "clone" {
+                client.clone_database(clone_from_db, db_name, tmp_dir, |_, _, _| {})?;
+                created_db = true;
             } else {
-                client.create(db_name)?;
-            }
-            created_db = true;
-            match db_mode {
-                "sample" if !sql_file.trim().is_empty() => {
+                let _write = client.begin_write(db_name)?;
+                if overwrite_db && client.exists(db_name)? {
+                    client.safety_backup(db_name, &tmp_dir.join("database-backups"))?;
+                    client.recreate(db_name)?;
+                } else {
+                    client.create(db_name)?;
+                }
+                created_db = true;
+                if db_mode == "sample" {
                     client.restore(db_name, Path::new(sql_file), |_, _| {})?;
                 }
-                "clone" if !clone_from_db.trim().is_empty() => {
-                    client.clone_database(clone_from_db, db_name, tmp_dir, |_, _, _| {})?;
-                }
-                _ => {}
             }
         }
         if replacing {

@@ -830,11 +830,12 @@
       const dbName = document.querySelector('#nasani-seed-db').value;
       const sqlFile = document.querySelector('#nasani-seed-file').value;
       if (!dbName || !sqlFile) return;
+      const endpoint = `127.0.0.1:${snekbox.state.current?.settings?.mysqlPort ?? '—'}`;
       snekbox.modal.confirmAction({
         title: 'Nạp Seed SQL',
-        description: `Sẽ backup ${dbName} trước khi nạp ${sqlFile}. Tiếp tục?`,
+        description: `Sao lưu ${dbName} tại ${endpoint} trước khi nạp ${sqlFile}.`,
         confirmLabel: 'Backup & Nạp',
-        onConfirm: () => snekbox.mutate(() => window.api.nasaniSeedRun({ name, dbName, sqlFile, backupFirst: true }), `Đã nạp ${sqlFile} vào ${dbName}.`)
+        onConfirm: () => snekbox.mutate(() => window.api.nasaniSeedRun({ name, dbName, sqlFile, endpoint }), `Đã nạp ${sqlFile} vào ${dbName}.`)
       });
     });
   }
