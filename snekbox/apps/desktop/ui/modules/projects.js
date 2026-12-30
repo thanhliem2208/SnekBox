@@ -143,7 +143,7 @@
     const prev = select.value;
     select.replaceChildren(
       Object.assign(snekbox.makeEl('option', 'field__option', 'Mọi PHP'), { value: 'all' }),
-      ...runtimes.map(rt => Object.assign(snekbox.makeEl('option', 'field__option', rt.name), { value: rt.id }))
+      ...runtimes.map(rt => Object.assign(snekbox.makeEl('option', 'field__option', snekbox.phpRuntimeLabel(rt.name)), { value: rt.id, title: rt.name }))
     );
     if (prev && [...select.options].some(o => o.value === prev)) select.value = prev;
   }
@@ -164,9 +164,10 @@
     document.querySelector('#sites-empty').hidden = Boolean(sites.length) || Boolean(data.siteError);
     document.querySelector('#sites-table-wrap').hidden = !sites.length;
 
-    const sig = JSON.stringify([sites, runtimes.map(r => [r.id, r.installed]), data.settings.phpRuntime, data.settings.apachePort, data.settings.apacheSslPort, data.settings.httpsAllSites]);
+    const sig = JSON.stringify([sites, runtimes.map(r => [r.id, r.name, r.installed]), data.settings.phpRuntime, data.settings.apachePort, data.settings.apacheSslPort, data.settings.httpsAllSites]);
     if (sig !== signature) {
       signature = sig;
+      const defaultPhpName = runtimes.find(rt => rt.id === data.settings.phpRuntime)?.name || data.settings.phpRuntime;
       list.replaceChildren(...sites.map(site => {
         const isEnabled = site.enabled !== false;
         const row = snekbox.makeEl('tr', 'data-table__row');
@@ -237,10 +238,11 @@
         const phpCell = snekbox.makeEl('td', 'data-table__cell');
         const phpSelect = snekbox.makeEl('select', 'field field--compact');
         phpSelect.setAttribute('aria-label', `PHP cho ${site.name}`);
-        phpSelect.append(Object.assign(snekbox.makeEl('option', 'field__option', `${runtimes.find(runtime => runtime.id === data.settings.phpRuntime)?.name || data.settings.phpRuntime} · mặc định`), { value: '' }));
+        phpSelect.append(Object.assign(snekbox.makeEl('option', 'field__option', `${snekbox.phpRuntimeLabel(defaultPhpName)} · mặc định`), { value: '', title: defaultPhpName }));
         runtimes.forEach(rt => {
-          const opt = snekbox.makeEl('option', 'field__option', rt.name + (rt.installed ? '' : ' · chưa cài'));
+          const opt = snekbox.makeEl('option', 'field__option', snekbox.phpRuntimeLabel(rt.name) + (rt.installed ? '' : ' · chưa cài'));
           opt.value = rt.id;
+          opt.title = rt.name;
           opt.disabled = !rt.installed;
           phpSelect.append(opt);
         });

@@ -32,7 +32,11 @@
       alertPill.hidden = !alerts;
       alertPill.textContent = String(alerts);
     }
-    document.querySelector('#env-chip-text').textContent = `${(data.settings.phpRuntime || 'php').toUpperCase()} · .${data.settings.tld}`;
+    const phpId = data.settings.phpRuntime;
+    const phpName = services.find(service => service.id === phpId)?.name || phpId || 'PHP';
+    const envLabel = document.querySelector('#env-chip-text');
+    envLabel.textContent = `${snekbox.phpRuntimeLabel(phpName)} · .${data.settings.tld}`;
+    envLabel.title = `${phpName} · .${data.settings.tld}`;
     const dot = document.querySelector('#topbar-dot');
     dot.classList.toggle('pulse-dot--idle', !running.length);
     document.querySelector('#topbar-status').textContent = running.length

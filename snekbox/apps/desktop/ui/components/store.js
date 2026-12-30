@@ -138,6 +138,14 @@ snekbox.searchText = value => String(value || '')
   .replace(/[đĐ]/g, 'd')
   .toLowerCase();
 
+snekbox.phpRuntimeLabel = (name = 'PHP') => {
+  const version = name.match(/^php[\s_-]*(\d+[._]\d+(?:[._]\d+)?)(?=$|[\s_.-])/i)?.[1];
+  if (version) return `PHP ${version.replaceAll('_', '.')}`;
+  const compactVersion = name.match(/^php(\d)(\d{1,2})$/i);
+  if (compactVersion) return `PHP ${compactVersion[1]}.${compactVersion[2]}`;
+  return name.length > 18 ? `${name.slice(0, 17)}…` : name;
+};
+
 snekbox.makeEl = (tag, className, text) => {
   const el = document.createElement(tag);
   if (className) el.className = className;

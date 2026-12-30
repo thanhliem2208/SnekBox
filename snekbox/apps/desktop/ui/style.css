@@ -336,11 +336,19 @@
 }
 
 .env-chip__dot {
+  flex-shrink: 0;
   inline-size: 0.46em;
   block-size: 0.46em;
   border-radius: 50%;
   background: var(--success);
   box-shadow: 0 0 8px var(--success);
+}
+
+.env-chip__text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .navigation__item {
