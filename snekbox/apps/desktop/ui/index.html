@@ -1464,10 +1464,12 @@
                   <span class="form-field__label">Phiên bản MySQL</span>
                   <select class="field field--compact" id="mysql-version" name="mysqlVersion"></select>
                 </label>
-                <label class="form-field" for="php-runtime">
-                  <span class="form-field__label">PHP mặc định</span>
-                  <select class="field field--compact" id="php-runtime" name="phpRuntime"></select>
-                </label>
+                <div class="form-field">
+                  <label class="form-field__label" for="php-runtime">PHP mặc định</label>
+                  <select class="field field--compact" id="php-runtime" name="phpRuntime" aria-describedby="php-runtime-hint"></select>
+                  <span class="form-field__hint" id="php-runtime-hint">Giải nén PHP vào một thư mục con trong bin/php rồi quét lại.</span>
+                  <button class="button button--quiet button--compact" id="refresh-php-runtimes" type="button">Quét lại PHP</button>
+                </div>
                 <label class="form-field" for="node-version">
                   <span class="form-field__label">Node.js</span>
                   <select class="field field--compact" id="node-version" name="nodeVersion"></select>

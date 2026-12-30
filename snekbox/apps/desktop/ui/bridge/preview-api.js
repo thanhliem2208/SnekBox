@@ -102,6 +102,7 @@
   }
   const handlers = {
     state: snapshot,
+    refreshPhpRuntimes: snapshot,
     windowVisible: () => true,
     saveLastView: view => { settings.lastView = view; return true; },
     health: () => health,

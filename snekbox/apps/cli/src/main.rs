@@ -142,7 +142,7 @@ async fn main() {
         Err(e) => fail(json_mode, &format!("Lỗi workspace: {}", e), 1),
     };
     let settings = load_settings(&paths.settings_file()).unwrap_or_default();
-    let registry = load_registry(&paths.services_bundled, &paths.services_custom, &paths.bin);
+    let registry = load_registry(&paths.services_bundled, &paths.services_custom, &paths.root, &paths.bin);
     let by_id = registry.by_id_map();
 
     match args[0].as_str() {

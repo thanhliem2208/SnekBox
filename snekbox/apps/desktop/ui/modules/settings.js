@@ -38,6 +38,40 @@
     if (mysqlWrap) mysqlWrap.hidden = document.querySelector('#database-server')?.value !== 'mysql';
   }
 
+  function renderPhpRuntimes(data, selected) {
+    const select = document.querySelector('#php-runtime');
+    const phps = (data.services || []).filter(item => item.kind === 'php');
+    if (selected && !phps.some(rt => rt.id === selected)) {
+      phps.push({ id: selected, name: selected, installed: false });
+    }
+    select.replaceChildren(...phps.map(rt => {
+      const option = snekbox.makeEl('option', 'field__option', rt.name + (rt.installed ? '' : ' (chưa cài)'));
+      option.value = rt.id;
+      option.disabled = !rt.installed;
+      return option;
+    }));
+    select.value = selected;
+  }
+
+  async function refreshPhpRuntimes(manual = false) {
+    const button = document.querySelector('#refresh-php-runtimes');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const data = manual
+        ? await snekbox.invokeData(() => window.api.refreshPhpRuntimes())
+        : (await window.api.refreshPhpRuntimes().catch(() => null))?.data;
+      if (data) {
+        const selected = document.querySelector('#php-runtime').value || data.settings.phpRuntime;
+        snekbox.renderAll(data);
+        renderPhpRuntimes(data, selected);
+        if (manual) snekbox.toast('Đã quét lại thư mục PHP.', 'success');
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function renderHealth(health) {
     if (!health) return;
     const sig = JSON.stringify(health);
@@ -112,14 +146,8 @@
     }));
     mysqlSelect.value = mysqlVersions.includes(s.mysqlVersion) ? s.mysqlVersion : mysqlVersions[0];
 
-    const phpSelect = document.querySelector('#php-runtime');
-    const phps = (data.services || []).filter(item => item.kind === 'php');
-    phpSelect.replaceChildren(...phps.map(rt => {
-      const opt = snekbox.makeEl('option', 'field__option', rt.name + (rt.installed ? '' : ' (chưa cài)'));
-      opt.value = rt.id;
-      return opt;
-    }));
-    phpSelect.value = s.phpRuntime;
+    renderPhpRuntimes(data, s.phpRuntime);
+    const phpRefresh = refreshPhpRuntimes();
 
     const nodeSelect = document.querySelector('#node-version');
     const nodeRes = await window.api.nodeVersions().catch(() => null);
@@ -144,9 +172,11 @@
       return label;
     }));
     syncConditionalFields();
+    await phpRefresh;
   }
 
   function init() {
+    document.querySelector('#refresh-php-runtimes')?.addEventListener('click', () => refreshPhpRuntimes(true));
     document.querySelector('#ui-theme')?.addEventListener('change', event => {
       themePreview = event.target.value;
       snekbox.applyTheme(themePreview);

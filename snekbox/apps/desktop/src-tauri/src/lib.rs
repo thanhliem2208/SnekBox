@@ -502,6 +502,7 @@ pub fn run() {
             let registry = load_registry(
                 &paths.services_bundled,
                 &paths.services_custom,
+                &paths.root,
                 &paths.bin,
             );
             let manager = ServiceManager::new(paths.clone(), registry.by_id_map());
@@ -880,6 +881,7 @@ pub fn run() {
             ipc::state::save_last_view,
             ipc::state::health,
             ipc::state::reload_registry,
+            ipc::state::refresh_php_runtimes,
             ipc::state::set_settings,
             ipc::state::reset_module,
             ipc::state::quit,
@@ -1109,7 +1111,7 @@ mod tests {
         assert_eq!(paths.services_bundled, services_dir);
         assert_eq!(paths.templates, app_dir.join("resources").join("templates"));
 
-        let reg = load_registry(&paths.services_bundled, &paths.services_custom, &paths.bin);
+        let reg = load_registry(&paths.services_bundled, &paths.services_custom, &paths.root, &paths.bin);
         assert!(reg.errors.is_empty());
         assert!(reg.services.iter().any(|s| s.id == "php84"));
 

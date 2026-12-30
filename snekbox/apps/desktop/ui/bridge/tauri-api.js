@@ -37,6 +37,7 @@
     benchmarkViewReady: (milliseconds, startup) => invoke('benchmark_view_ready', { milliseconds, startup }),
     health: () => invoke('health'),
     reloadRegistry: () => invoke('reload_registry'),
+    refreshPhpRuntimes: () => invoke('refresh_php_runtimes'),
     exportProfile: () => invoke('export_profile'),
     previewProfile: () => invoke('preview_profile'),
     applyProfile: approved => invoke('apply_profile', { approved }),

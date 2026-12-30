@@ -2,7 +2,7 @@ use crate::AppState;
 use snekbox_config::{
     load_registry, save_settings, verify_online_vip_key, Settings, VIP_ONLINE_VERIFY_URL,
 };
-use snekbox_core::{AppStateSnapshot, HealthReport, IpcResponse};
+use snekbox_core::{AppStateSnapshot, HealthReport, IpcResponse, ServiceState};
 use snekbox_services::{is_service_installed, prepare_certificates, write_vhosts};
 use snekbox_storage::{apply_https, clear_activities, load_sites, LayoutMode};
 use serde_json::Value;
@@ -71,6 +71,7 @@ pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> Result<
         let reg = load_registry(
             &st.paths.services_bundled,
             &st.paths.services_custom,
+            &st.paths.root,
             &st.paths.bin,
         );
         let by_id = reg.by_id_map();
@@ -86,6 +87,27 @@ pub async fn reload_registry(app: AppHandle, st: State<'_, AppState>) -> Result<
         Ok(()) => Ok(IpcResponse::ok(snapshot)),
         Err(e) => Ok(IpcResponse::err(e)),
     }
+}
+
+#[tauri::command]
+pub async fn refresh_php_runtimes(st: State<'_, AppState>) -> IpcResponse<AppStateSnapshot> {
+    if let Err(e) = st.try_begin_busy() {
+        return IpcResponse::err(e);
+    }
+    {
+        let mut manager = st.manager.lock().await;
+        let discovered = st
+            .registry
+            .write()
+            .unwrap()
+            .refresh_php_runtimes(&st.paths.root, &st.paths.bin);
+        for runtime in discovered {
+            manager.states.insert(runtime.id.clone(), ServiceState::Stopped);
+            manager.services.insert(runtime.id.clone(), runtime);
+        }
+    }
+    st.end_busy();
+    IpcResponse::ok(st.build_snapshot())
 }
 
 #[tauri::command]
@@ -158,8 +180,12 @@ pub async fn set_settings(
         if !ui_only_change {
             let reg = st.registry.read().unwrap().clone();
             let by_id = reg.by_id_map();
-            if !by_id.get(&next.php_runtime).map(|m| m.is_php()).unwrap_or(false) {
-                return Err("Chọn phiên bản PHP đã đăng ký.".to_string());
+            if next.php_runtime != current.php_runtime
+                && !by_id.get(&next.php_runtime).is_some_and(|m| {
+                    m.is_php() && is_service_installed(m, &next, &st.paths.root)
+                })
+            {
+                return Err("Chọn phiên bản PHP đã cài đặt.".to_string());
             }
             let db_svc = by_id
                 .get(&next.database_server)
