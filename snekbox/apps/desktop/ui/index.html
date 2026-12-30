@@ -654,11 +654,6 @@
 
       <p class="notice notice--error" id="database-error" role="alert" hidden></p>
 
-      <div class="install-progress" id="database-progress" hidden>
-        <label class="form-field__label" for="database-progress-bar" id="database-progress-label">Đang xử lý</label>
-        <progress class="install-progress__bar" id="database-progress-bar"></progress>
-      </div>
-
       <div class="sub-tabs" id="db-sub-tabs" role="tablist">
         <button class="sub-tab sub-tab--active" type="button" role="tab" aria-selected="true" data-db-tab="list">
           <span class="sub-tab__label">Danh sách</span>
@@ -2328,7 +2323,7 @@
     </form>
   </dialog>
 
-  <dialog class="modal" id="db-restore-dialog" aria-labelledby="db-restore-title">
+  <dialog class="modal db-restore" id="db-restore-dialog" aria-labelledby="db-restore-title">
     <form class="modal__box" id="db-restore-form">
       <header class="modal__header">
         <h2 class="modal__title" id="db-restore-title">Import SQL vào database</h2>
@@ -2345,6 +2340,11 @@
           <input class="check-item__input" id="db-restore-backup-first" type="checkbox" checked>
           <span class="check-item__label">Tự động backup database hiện tại trước khi ghi đè</span>
         </label>
+        <div class="install-progress" id="database-progress" hidden>
+          <label class="form-field__label" for="database-progress-bar" id="database-progress-label" role="status"></label>
+          <progress class="install-progress__bar" id="database-progress-bar"></progress>
+        </div>
+        <p class="notice notice--error db-restore__error" id="db-restore-error" role="alert" tabindex="-1" hidden></p>
       </div>
       <footer class="modal__actions">
         <button class="button button--quiet" id="db-restore-abort" type="button">Hủy</button>

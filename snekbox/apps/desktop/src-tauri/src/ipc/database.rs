@@ -7,6 +7,7 @@ use snekbox_database::{
 use snekbox_storage::append_activity;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -358,10 +359,14 @@ pub async fn restore_database_file(
     let history_path = st.paths.db_history_file();
     let activity_path = st.paths.activity_file();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut last_progress: Option<Instant> = None;
         let imported = client.import_existing(
             &name, &sql_file, backup_first.unwrap_or(true).then_some(backup_dir.as_path()),
             |bytes, total| {
-                let _ = app.emit("database-progress", json!({ "operation": "restore", "bytes": bytes, "total": total }));
+                if bytes == total || last_progress.is_none_or(|time| time.elapsed() >= Duration::from_millis(250)) {
+                    last_progress = Some(Instant::now());
+                    let _ = app.emit("database-progress", json!({ "operation": "restore", "database": name, "bytes": bytes, "total": total }));
+                }
             },
         );
         match imported {

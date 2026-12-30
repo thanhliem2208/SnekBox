@@ -5,6 +5,7 @@
   let lastReplacePreview = null;
   let replaceRevision = 0;
   let databaseLoad = 0;
+  let activeRestore = '';
   let groupByPrefix = true;
   let expandedGroups = new Set();
   let hasSavedExpandedState = false;
@@ -199,15 +200,30 @@
 
   function openSafeRestoreDialog(dbName, filePath) {
     const dialog = document.querySelector('#db-restore-dialog');
+    if (dialog.open) return;
     const meta = document.querySelector('#db-restore-meta');
     const target = document.querySelector('#db-restore-target');
+    const backup = document.querySelector('#db-restore-backup-first');
+    const submit = document.querySelector('#db-restore-submit');
+    const cancel = document.querySelector('#db-restore-cancel');
+    const abort = document.querySelector('#db-restore-abort');
+    const progress = document.querySelector('#database-progress');
+    const progressLabel = document.querySelector('#database-progress-label');
+    const progressBar = document.querySelector('#database-progress-bar');
+    const error = document.querySelector('#db-restore-error');
     populateDbSelects(snekbox.state.databases || []);
     target.value = (snekbox.state.databases || []).includes(dbName) ? dbName : '';
-    document.querySelector('#db-restore-backup-first').checked = true;
-    const submit = document.querySelector('#db-restore-submit');
-    const syncTarget = () => { submit.disabled = !target.value; };
+    backup.checked = true;
+    error.hidden = true;
+    const syncTarget = () => { submit.disabled = Boolean(activeRestore) || !target.value; };
+    const setBusy = busy => {
+      target.disabled = backup.disabled = cancel.disabled = abort.disabled = busy;
+      submit.textContent = busy ? 'Đang import…' : 'Xác nhận Import';
+      progress.hidden = !busy;
+      syncTarget();
+    };
     target.onchange = syncTarget;
-    syncTarget();
+    setBusy(false);
     const endpoint = `127.0.0.1:${snekbox.state.current?.settings?.mysqlPort ?? '—'}`;
     const r1 = snekbox.makeEl('div', 'check-row');
     r1.append(snekbox.makeEl('strong', 'validator-item__title', 'Máy chủ đích'), snekbox.makeEl('code', 'inline-code', endpoint));
@@ -218,29 +234,55 @@
       event.preventDefault();
       const name = target.value;
       if (!name || submit.disabled) return;
-      const backupFirst = document.querySelector('#db-restore-backup-first').checked;
-      submit.disabled = true;
+      const backupFirst = backup.checked;
+      error.hidden = true;
+      activeRestore = name;
+      progressLabel.textContent = backupFirst ? 'Đang chuẩn bị file SQL và sao lưu database…' : 'Đang chuẩn bị file SQL…';
+      progressBar.removeAttribute('value');
+      setBusy(true);
+      let result;
       try {
-        const result = await snekbox.invokeData(() => window.api.restoreDatabaseFile(name, filePath, backupFirst, endpoint));
-        if (!result) return;
-        dialog.close();
-        if (result.safetyBackup) {
-          snekbox.modal.openDetailReport({
-            title: `Đã nhập SQL vào ${name}`,
-            logText: result.safetyBackup,
-            actions: [{ label: 'Mở thư mục sao lưu', action: () => snekbox.request(() => window.api.openPath('backups')) }]
-          });
-        } else {
-          snekbox.toast(`Đã nhập SQL vào ${name}.`, 'success');
-        }
-        loadDatabases();
+        const response = await window.api.restoreDatabaseFile(name, filePath, backupFirst, endpoint);
+        if (!response?.ok || !response.data) throw new Error(response?.error || 'Không nhận được kết quả import SQL.');
+        result = response.data;
+      } catch (failure) {
+        error.textContent = failure?.message || String(failure);
+        error.hidden = false;
+        error.focus();
+        return;
       } finally {
-        syncTarget();
+        activeRestore = '';
+        setBusy(false);
       }
+      dialog.close();
+      snekbox.modal.openDetailReport({
+        title: `Đã nhập SQL vào ${name}`,
+        rows: [
+          { label: 'Máy chủ đích', value: endpoint },
+          { label: 'Dữ liệu đã gửi', value: snekbox.formatBytes(result.bytes) }
+        ],
+        logText: result.safetyBackup ? `File SQL\n${filePath}\n\nBản sao trước khi nhập\n${result.safetyBackup}` : `File SQL\n${filePath}`,
+        actions: result.safetyBackup ? [{ label: 'Mở thư mục sao lưu', action: () => snekbox.request(() => window.api.openPath('backups')) }] : []
+      });
+      loadDatabases();
     };
-    document.querySelector('#db-restore-cancel').onclick = () => dialog.close();
-    document.querySelector('#db-restore-abort').onclick = () => dialog.close();
+    cancel.onclick = abort.onclick = () => { if (!activeRestore) dialog.close(); };
+    dialog.oncancel = event => { if (activeRestore) event.preventDefault(); };
     dialog.showModal();
+  }
+
+  function updateRestoreProgress({ operation, database, bytes, total }) {
+    if (!activeRestore || operation !== 'restore' || database !== activeRestore || !(total > 0)) return;
+    const label = document.querySelector('#database-progress-label');
+    const bar = document.querySelector('#database-progress-bar');
+    if (bytes >= total) {
+      label.textContent = 'Đã gửi hết file SQL. Đang chờ máy chủ xử lý xong…';
+      bar.removeAttribute('value');
+    } else {
+      label.textContent = `Đang gửi SQL · ${Math.floor(bytes * 100 / total)}%`;
+      bar.max = total;
+      bar.value = bytes;
+    }
   }
 
   function openDropDbDialog(name) {
@@ -567,7 +609,7 @@
       const body = snekbox.makeEl('div', 'activity-item__body');
       body.append(
         snekbox.makeEl('strong', 'activity-item__title', `${it.operation.toUpperCase()} · ${it.database}`),
-        snekbox.makeEl('span', 'activity-item__meta', ` ${[it.status === 'failed' && 'Lỗi', it.file, it.detail, it.bytes && snekbox.formatBytes(it.bytes)].filter(Boolean).join(' · ')}`)
+        snekbox.makeEl('span', 'activity-item__meta', ` ${[['error', 'failed'].includes(it.status) && 'Lỗi', it.file, it.detail, it.bytes && snekbox.formatBytes(it.bytes)].filter(Boolean).join(' · ')}`)
       );
       li.append(body, snekbox.makeEl('span', 'activity-item__time', snekbox.timeAgo(it.at)));
       return li;
@@ -591,6 +633,7 @@
 
   function init() {
     loadGroupingPrefs();
+    window.api.onDatabaseProgress?.(updateRestoreProgress);
     document.querySelectorAll('[data-db-tab]').forEach(btn => {
       btn.addEventListener('click', () => switchSubTab(btn.dataset.dbTab));
     });

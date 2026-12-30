@@ -559,6 +559,12 @@
   display: none;
 }
 
+.db-restore__error {
+  max-block-size: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .quick-add {
   margin-block-start: 16px;
   padding: 12px 16px;

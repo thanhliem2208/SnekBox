@@ -51,7 +51,7 @@ pub fn append_db_history(
         database: database.to_string(),
         file: file_rel.to_string(),
         bytes,
-        status: if status == "error" { "error" } else { "ok" }.to_string(),
+        status: if matches!(status, "error" | "failed") { "failed" } else { "ok" }.to_string(),
         detail: detail.chars().take(300).collect(),
     };
     list.insert(0, entry.clone());
@@ -70,4 +70,19 @@ pub fn list_db_history(file: &Path, limit: usize) -> Vec<DbHistoryEntry> {
         .and_then(|s| serde_json::from_str::<Vec<DbHistoryEntry>>(&s).ok())
         .map(|items| items.into_iter().take(cap).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_failed_imports_in_history() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("db-history.json");
+        append_db_history(&path, "restore", "test", "broken.sql", 0, "failed", "ERROR 1064").unwrap();
+        let history = list_db_history(&path, 1);
+        assert_eq!(history[0].status, "failed");
+        assert_eq!(history[0].detail, "ERROR 1064");
+    }
 }
