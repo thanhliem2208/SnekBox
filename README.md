@@ -1,4 +1,4 @@
-# SnekBox 2.1
+# SnekBox 2.2
 
 **Ứng dụng desktop để phát triển web local trên Windows.**
 
