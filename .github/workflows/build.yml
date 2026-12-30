@@ -44,6 +44,7 @@ jobs:
           path: |
             snekbox/target/release/snekbox-desktop.exe
             snekbox/target/release/snekbox.exe
+            snekbox/target/release/resources/
           if-no-files-found: error
 
   database:
