@@ -953,6 +953,47 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an isolated MySQL or MariaDB instance"]
+    fn multilang_checks_both_modes_on_live_database() {
+        use snekbox_database::DatabaseConnectionOptions;
+
+        let port = std::env::var("SNEKBOX_TEST_DB_PORT").unwrap().parse().unwrap();
+        let client = DatabaseClient::new(DatabaseConnectionOptions {
+            client_exe: std::env::var("SNEKBOX_TEST_DB_CLIENT").unwrap().into(),
+            dump_exe: std::env::var("SNEKBOX_TEST_DB_DUMP").unwrap().into(),
+            host: "127.0.0.1".into(),
+            port,
+            user: "root".into(),
+            password: String::new(),
+        }).unwrap();
+        let db = format!("sb_{}", uuid::Uuid::new_v4().simple());
+        client.create(&db).unwrap();
+        let run = || {
+            for sql in [
+                "CREATE TABLE news (id INT PRIMARY KEY, namevi VARCHAR(64))",
+                "INSERT INTO news VALUES (1, 'Title')",
+                "CREATE TABLE labels (id INT PRIMARY KEY AUTO_INCREMENT, lang VARCHAR(10), name VARCHAR(64))",
+                "INSERT INTO labels (lang, name) VALUES ('vi', 'Label')",
+            ] {
+                client.execute_query(&db, sql, true, 10).unwrap();
+            }
+            let tables = vec!["news".into(), "labels".into()];
+            let plan = preview_multi_language(&client, &db, "vi", "en", &tables).unwrap();
+            assert_eq!(plan["endpoint"], format!("127.0.0.1:{port}"));
+            assert!(plan["details"].as_array().unwrap().iter().any(|item| item["columns"] == 1));
+            assert!(plan["details"].as_array().unwrap().iter().any(|item| item["rows"] == 1));
+            let result = execute_multi_language(&client, &db, "vi", "en", &tables).unwrap();
+            assert_eq!(result["columnsCreated"], 1);
+            assert_eq!(result["rowsUpdated"], 1);
+            let next = preview_multi_language(&client, &db, "vi", "en", &tables).unwrap();
+            assert!(next["details"].as_array().unwrap().iter().all(|item| item["columns"] == 0 && item["rows"] == 0));
+        };
+        let result = std::panic::catch_unwind(run);
+        client.drop(&db, &db).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
     fn detects_column_duplicate_and_syncs_config() {
         let cols = vec![
             ("id".into(), "int".into()),

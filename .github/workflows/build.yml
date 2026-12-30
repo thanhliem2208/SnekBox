@@ -80,7 +80,7 @@ jobs:
         with:
           workspaces: snekbox
 
-      - name: Test import, domain replacement and cloning on an isolated database
+      - name: Test database writes, project restore and multilingual changes
         env:
           DB_CONTAINER: ${{ job.services.sql.id }}
           DB_CLIENT: ${{ matrix.client }}
@@ -92,4 +92,4 @@ jobs:
           printf '#!/usr/bin/env bash\nexec docker exec -i "%s" "%s" "$@"\n' "$DB_CONTAINER" "$DB_CLIENT" > "$SNEKBOX_TEST_DB_CLIENT"
           printf '#!/usr/bin/env bash\nexec docker exec -i "%s" "%s" "$@"\n' "$DB_CONTAINER" "$DB_DUMP" > "$SNEKBOX_TEST_DB_DUMP"
           chmod +x "$SNEKBOX_TEST_DB_CLIENT" "$SNEKBOX_TEST_DB_DUMP"
-          cargo test --manifest-path snekbox/Cargo.toml -p snekbox-database guarded_import_domain_replace_and_clone_on_live_database -- --ignored
+          cargo test --manifest-path snekbox/Cargo.toml -p snekbox-database -p snekbox-backup -p snekbox-nasani live_database -- --ignored

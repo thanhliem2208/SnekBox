@@ -2,7 +2,7 @@
 
 **Khảo sát ngày 30/12/2026 · Đã duyệt đợt A1–A5**
 
-Đợt A được triển khai trong workspace. Khi phục hồi, hồ sơ `backups/restores/<id>/restore.json` ghi các bước, bản sao SQL và danh sách tệp để đối chiếu. Các liên kết thư mục trong gói được liệt kê để xử lý thủ công. Đa ngôn ngữ dùng máy chủ DB của workspace, theo phương án A5.
+Đợt A được triển khai trên nhánh `codex/snekbox-phase-a`. Build Desktop và CLI chạy trên GitHub Actions. Khi phục hồi, hồ sơ `backups/restores/<id>/restore.json` ghi các bước, bản sao SQL và danh sách tệp để đối chiếu. Các liên kết thư mục trong gói được liệt kê để xử lý thủ công. Đa ngôn ngữ dùng máy chủ DB của workspace, theo phương án A5.
 
 ## 1. Nên nâng cấp gì trước?
 
@@ -30,7 +30,7 @@
 - Đã đọc mã Desktop, cầu nối JavaScript với Tauri, các thư viện Rust liên quan và bộ kiểm thử trong thư mục làm việc tại commit `f8d918d`, gồm cả thay đổi cục bộ đang có. Phiên bản lấy theo `package.json` và `tauri.conf.json`. Chưa xác nhận bản cài trên máy trùng với mã này.
 - Đã chạy `npm test` tại gốc repo, **22/22 bài kiểm thử đạt**. Các bài hiện tại tập trung vào giao diện, chu kỳ cập nhật dữ liệu, nhóm DB và hàm hỗ trợ Dashboard. Hai tình huống dưới đây được thử riêng bằng Node, chạy trình xử lý sự kiện thật với giao diện và API giả lập trong bộ nhớ.
 - Các nhận định khác dựa trên đối chiếu mã. Chưa chạy bộ kiểm thử Rust, ứng dụng Tauri, dịch vụ Windows, SQL, phục hồi ZIP hay kết nối hosting thật. Cần xác minh trên môi trường thử sau phê duyệt. Chưa có căn cứ kết luận đã mất dữ liệu.
-- Phạm vi là SnekBox Desktop trên Windows và phần Rust dùng chung. Giữ giới hạn VIP và chỉ ghi tệp lên Demo. Giữ nguyên portal, quy trình cấp phép và [kế hoạch Tạo nhanh dự án](PLAN-tao-nhanh-du-an.md). Mã hiện tại đã có chọn gốc nguồn, gốc đích và xem trước đường dẫn, nên B2 chỉ xử lý các bước sau khi tạo.
+- Phạm vi là SnekBox Desktop trên Windows và phần Rust dùng chung. Giữ giới hạn VIP và chỉ ghi tệp lên Demo. Phần chọn gốc nguồn, gốc đích và xem trước đường dẫn thuộc kế hoạch Tạo nhanh dự án riêng. B2 tập trung vào các bước sau khi tạo.
 
 | Đã thử riêng | Cách tái hiện | Kết quả quan sát |
 |---|---|---|
@@ -172,7 +172,7 @@ Nếu dùng SnekBox chủ yếu để làm nhiều website NASANICORE, nên ưu 
 | 2 · A1 và A2 | Sửa đường truyền tham số Deploy và chuẩn hóa sao lưu bắt buộc. Có thể tách hai bản sửa. | So sánh danh sách tệp bằng API mô phỏng. Đếm số lần ghi DB khi chủ động làm lỗi sao lưu. |
 | 3 · A3, A4, A5 | A3 dùng A2 cho phần đổi domain. A4 và A5 dùng chung bước sao lưu A2. Phần chọn DB và khóa xem trước cũ của A3 có thể tách làm trước. | Qua các ca lỗi trước khi ghi, lỗi sau khi ghi một phần và thử chạy lại. Kiểm tra cả MariaDB và MySQL trên Windows. |
 | 4 · B theo mã được chọn | B1, B3, B4, B5, B6 có thể tách riêng. B2 cần đối chiếu bản wizard mới nhất. C4 chỉ triển khai sau khi chốt cách chọn kết nối ở A5. | Có kết quả nghiệm thu cho từng mã. Bản nâng cấp đọc được dữ liệu cũ và không tự thay đổi thiết lập khi khởi động. |
-| 5 · Kiểm thử bản phát hành | Chạy `npm test`, `npm run test:rust`, `npm run build` và kiểm tra trực tiếp bản Desktop trên workspace tạm. | Lưu kết quả theo từng mã, ghi rõ ca chưa chạy, lỗi còn lại và cách quay lui. Chỉ đề xuất phát hành sau khi các mục được duyệt đạt nghiệm thu. |
+| 5 · Kiểm thử bản phát hành | Chạy `npm test`, `npm run test:rust` và `npm run build` trên GitHub Actions. Dùng artifact Windows để kiểm tra trực tiếp bản Desktop trên workspace tạm. | Lưu kết quả theo từng mã, ghi rõ ca chưa chạy, lỗi còn lại và cách quay lui. Chỉ đề xuất phát hành sau khi các mục được duyệt đạt nghiệm thu. |
 
 **Quy tắc áp dụng chung**
 

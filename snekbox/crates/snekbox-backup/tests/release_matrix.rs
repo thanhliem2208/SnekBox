@@ -96,3 +96,65 @@ fn bk03_v2_schedule_upsert_and_new_restore_mode() {
     assert_eq!(restored["project"], "shop-copy");
     assert!(ws.www.join("shop-copy").join("index.php").exists());
 }
+
+#[test]
+#[ignore = "requires an isolated MySQL or MariaDB instance"]
+fn restore_full_and_database_only_on_live_database() {
+    use snekbox_backup::{preview_restore_backup, restore_backup_checked};
+    use snekbox_database::{DatabaseClient, DatabaseConnectionOptions};
+
+    let port = std::env::var("SNEKBOX_TEST_DB_PORT").unwrap().parse().unwrap();
+    let client = DatabaseClient::new(DatabaseConnectionOptions {
+        client_exe: std::env::var("SNEKBOX_TEST_DB_CLIENT").unwrap().into(),
+        dump_exe: std::env::var("SNEKBOX_TEST_DB_DUMP").unwrap().into(),
+        host: "127.0.0.1".into(),
+        port,
+        user: "root".into(),
+        password: String::new(),
+    }).unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let ws = WorkspacePaths::init_v2_workspace(temporary.path().join("ws"), temporary.path().join("bundle")).unwrap();
+    let settings = Settings { mysql_port: port, ..Settings::default() };
+    let services = HashMap::new();
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("sb_{token}");
+    let full = format!("full-{token}");
+    let db_only = format!("data-{token}");
+    let directory = ws.www.join("shop");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("index.php"), "source").unwrap();
+    fs::write(directory.join(".env"), format!("DB_DATABASE={source}\n")).unwrap();
+    let site = SiteRecord {
+        name: "shop".into(), directory: directory.display().to_string(),
+        db_name: source.clone(), ..Default::default()
+    };
+    client.create(&source).unwrap();
+    let run = || {
+        client.execute_query(&source, "CREATE TABLE sample (id INT PRIMARY KEY)", true, 10).unwrap();
+        client.execute_query(&source, "INSERT INTO sample VALUES (42)", true, 10).unwrap();
+        for (kind, name) in [("full", &full), ("database", &db_only)] {
+            let entry = create_backup(&ws, &site, Some(&client), kind, "", 10, None, |_| {}).unwrap();
+            let plan = preview_restore_backup(&ws, &settings, &entry.id, "new", name, Some(&client)).unwrap();
+            let result = restore_backup_checked(&ws, &settings, &services, &entry.id, "new", name, Some(&client), Some(&plan)).unwrap();
+            assert_eq!(result["status"], "success", "{result}");
+            let target = result["database"].as_str().unwrap();
+            assert_eq!(client.execute_query(target, "SELECT id FROM sample", false, 10).unwrap().rows, vec![vec!["42".to_string()]]);
+            let restored = ws.www.join(name);
+            if kind == "full" {
+                assert_eq!(fs::read_to_string(restored.join("index.php")).unwrap(), "source");
+                assert!(fs::read_to_string(restored.join(".env")).unwrap().contains(&format!("DB_DATABASE={target}")));
+                assert_eq!(result["steps"]["site"], "done");
+            } else {
+                assert!(!restored.exists());
+                assert_eq!(result["steps"]["site"], "skipped");
+            }
+        }
+    };
+    let result = std::panic::catch_unwind(run);
+    for db in [source, format!("{}_restored", full.replace('-', "_")), format!("{}_restored", db_only.replace('-', "_"))] {
+        if client.exists(&db).unwrap_or(false) {
+            client.drop(&db, &db).unwrap();
+        }
+    }
+    result.unwrap();
+}
