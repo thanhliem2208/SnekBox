@@ -4,7 +4,7 @@
 
 SnekBox đưa dịch vụ web, dự án, cơ sở dữ liệu, terminal và Git vào cùng một giao diện. Bạn có thể bật Apache và MariaDB, thêm một dự án PHP có sẵn, mở website qua tên miền local và xem log ngay trong ứng dụng. SnekBox được xây dựng bằng Rust và Tauri 2, với giao diện tiếng Việt.
 
-[Tải bộ cài Windows](https://github.com/thanhliem2208/devtool/releases/latest) · [Báo lỗi hoặc góp ý](https://github.com/thanhliem2208/devtool/issues)
+[Tải bộ cài Windows](https://github.com/thanhliem2208/SnekBox/releases/latest) · [Báo lỗi hoặc góp ý](https://github.com/thanhliem2208/SnekBox/issues)
 
 ## SnekBox làm được gì?
 
@@ -20,7 +20,7 @@ SnekBox đưa dịch vụ web, dự án, cơ sở dữ liệu, terminal và Git 
 
 ## Bắt đầu trên Windows
 
-1. Mở [GitHub Releases](https://github.com/thanhliem2208/devtool/releases/latest), tải file có tên kết thúc bằng `_x64-setup.exe` trong mục **Assets** và chạy bộ cài.
+1. Mở [GitHub Releases](https://github.com/thanhliem2208/SnekBox/releases/latest), tải file có tên kết thúc bằng `_x64-setup.exe` trong mục **Assets** và chạy bộ cài.
 2. Mở SnekBox, vào **Dịch vụ** để cài và khởi động Apache, PHP và MariaDB hoặc MySQL theo nhu cầu dự án.
 3. Vào **Dự án** để chọn thư mục có sẵn hoặc tạo dự án mới. Mở website từ danh sách dự án để kiểm tra.
 

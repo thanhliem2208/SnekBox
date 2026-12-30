@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const GITHUB_REPO: &str = "thanhliem2208/devtool";
+pub const GITHUB_REPO: &str = "thanhliem2208/SnekBox";
 
 pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
     let parse = |s: &str| -> Vec<u64> {
@@ -30,6 +30,18 @@ pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
+fn is_update_asset_url(url: &str) -> bool {
+    let release_path = format!("/{GITHUB_REPO}/releases/download/");
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("github.com")
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path().starts_with(&release_path)
+    })
+}
+
 fn pick_installer_asset(data: &Value) -> Option<(String, String, u64)> {
     let assets = data.get("assets")?.as_array()?;
     let mut fallback: Option<(String, String, u64)> = None;
@@ -40,7 +52,7 @@ fn pick_installer_asset(data: &Value) -> Option<(String, String, u64)> {
             continue;
         }
         let url = match asset.get("browser_download_url").and_then(|v| v.as_str()) {
-            Some(u) if !u.is_empty() => u.to_string(),
+            Some(u) if is_update_asset_url(u) => u.to_string(),
             _ => continue,
         };
         let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -118,8 +130,7 @@ pub async fn check_update(current_version: &str) -> Result<Value> {
 }
 
 pub async fn download_update_installer(url: &str, file_name: &str) -> Result<PathBuf> {
-    let expected_prefix = format!("https://github.com/{}/", GITHUB_REPO);
-    if !url.starts_with(&expected_prefix) {
+    if !is_update_asset_url(url) {
         return Err(SnekBoxError::Other(
             "Liên kết tải bản cập nhật không thuộc kho GitHub chính thức.".into(),
         ));
@@ -178,14 +189,16 @@ mod tests {
 
     #[test]
     fn picks_setup_exe_asset() {
+        let installer_url = "https://github.com/thanhliem2208/SnekBox/releases/download/v2.1.7/SnekBox_2.1.7_x64-setup.exe";
         let payload = json!({
             "assets": [
-                { "name": "checksums.txt", "browser_download_url": "https://github.com/thanhliem2208/devtool/releases/download/v2.0.1/checksums.txt", "size": 100 },
-                { "name": "SnekBox_2.0.1_x64-setup.exe", "browser_download_url": "https://github.com/thanhliem2208/devtool/releases/download/v2.0.1/SnekBox_2.0.1_x64-setup.exe", "size": 12345 }
+                { "name": "checksums.txt", "browser_download_url": "https://github.com/thanhliem2208/SnekBox/releases/download/v2.1.7/checksums.txt", "size": 100 },
+                { "name": "SnekBox_2.1.7_x64-setup.exe", "browser_download_url": installer_url, "size": 12345 }
             ]
         });
         let picked = pick_installer_asset(&payload).unwrap();
-        assert_eq!(picked.1, "SnekBox_2.0.1_x64-setup.exe");
+        assert_eq!(picked.0, installer_url);
+        assert_eq!(picked.1, "SnekBox_2.1.7_x64-setup.exe");
         assert_eq!(picked.2, 12345);
     }
 }

@@ -1,6 +1,6 @@
 const config = window.PORTAL_CONFIG || {};
 const apiBase = String(config.apiBase || '').trim().replace(/\/+$/g, '');
-const repo = String(config.repo || 'thanhliem2208/devtool').trim();
+const repo = String(config.repo || 'thanhliem2208/SnekBox').trim();
 const releasesUrl = String(config.releasesUrl || `https://github.com/${repo}/releases/latest`).trim();
 const TOKEN_STORAGE_KEY = 'snekbox_portal_token';
 
