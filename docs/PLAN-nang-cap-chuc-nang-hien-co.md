@@ -2,7 +2,7 @@
 
 **Khảo sát ngày 30/12/2026 · Đã duyệt đợt A1–A5**
 
-Đợt A được triển khai trên nhánh `codex/snekbox-phase-a`. Build Desktop và CLI chạy trên GitHub Actions. Khi phục hồi, hồ sơ `backups/restores/<id>/restore.json` ghi các bước, bản sao SQL và danh sách tệp để đối chiếu. Các liên kết thư mục trong gói được liệt kê để xử lý thủ công. Đa ngôn ngữ dùng máy chủ DB của workspace, theo phương án A5.
+Đợt A được triển khai trên `main`. Workflow **Build and test SnekBox** chạy thủ công trên GitHub Actions khi cần build Desktop và CLI. Khi phục hồi, hồ sơ `backups/restores/<id>/restore.json` ghi các bước, bản sao SQL và danh sách tệp để đối chiếu. Các liên kết thư mục trong gói được liệt kê để xử lý thủ công. Đa ngôn ngữ dùng máy chủ DB của workspace, theo phương án A5.
 
 ## 1. Nên nâng cấp gì trước?
 

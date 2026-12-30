@@ -1,11 +1,7 @@
 name: Build and test SnekBox
 
 on:
-  push:
-    branches:
-      - main
-      - 'codex/**'
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
